@@ -44,7 +44,7 @@ def load_hybrid_extension(verbose: bool = False) -> ModuleType:
     from torch.utils.cpp_extension import load
 
     return load(
-        name="kernelcubed_hybrid_memory_v1",
+        name="kernelcubed_hybrid_memory_v2",
         sources=[
             str(SOURCE_DIRECTORY / "hybrid_memory.cpp"),
             str(SOURCE_DIRECTORY / "hybrid_memory.cu"),
@@ -133,5 +133,51 @@ def read_linear_memory_cuda(
         query,
         state.matrix,
         state.normalizer,
+        epsilon,
+    )
+
+def mix_linear_memory_cuda(
+    exact_output: torch.Tensor,
+    query: torch.Tensor,
+    state: LinearMemoryState,
+    memory_weight: torch.Tensor,
+    *,
+    epsilon: float = 1e-6,
+) -> torch.Tensor:
+    """Fuse recurrent-memory read and per-head mixing into one CUDA launch."""
+    _validate_cuda_state(state)
+    if query.ndim != 3 or query.shape[0] != 1 or query.shape[2] != 128:
+        raise ValueError("query must have shape [1, query_heads, 128]")
+    if query.shape[1] % state.num_kv_heads:
+        raise ValueError("query_heads must be divisible by memory KV heads")
+    if query.dtype not in (torch.float16, torch.bfloat16):
+        raise TypeError("CUDA memory mixing requires float16 or bfloat16")
+    if not query.is_cuda or query.device != state.matrix.device:
+        raise ValueError("query and compressed state must share one GPU")
+    if not query.is_contiguous():
+        raise ValueError("query must be contiguous")
+    if exact_output.shape != query.shape:
+        raise ValueError("exact_output must have the same shape as query")
+    if exact_output.dtype != query.dtype or exact_output.device != query.device:
+        raise ValueError("exact_output must match query device and dtype")
+    if not exact_output.is_contiguous():
+        raise ValueError("exact_output must be contiguous")
+    if memory_weight.shape != (query.shape[1],):
+        raise ValueError("memory_weight must have shape [query_heads]")
+    if (
+        memory_weight.dtype != torch.float32
+        or not memory_weight.is_cuda
+        or memory_weight.device != query.device
+        or not memory_weight.is_contiguous()
+    ):
+        raise ValueError("memory_weight must be contiguous float32 on query GPU")
+    if epsilon <= 0:
+        raise ValueError("epsilon must be positive")
+    return load_hybrid_extension().mix_linear_memory(
+        exact_output,
+        query,
+        state.matrix,
+        state.normalizer,
+        memory_weight,
         epsilon,
     )

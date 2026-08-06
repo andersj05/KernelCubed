@@ -54,6 +54,8 @@ __global__ void read_linear_memory_kernel(
     const scalar_t* __restrict__ query,
     const float* __restrict__ matrix,
     const float* __restrict__ normalizer,
+    const scalar_t* __restrict__ exact_output,
+    const float* __restrict__ memory_weight,
     scalar_t* __restrict__ output,
     int query_heads,
     int kv_heads,
@@ -89,8 +91,13 @@ __global__ void read_linear_memory_kernel(
         matrix[matrix_base + feature * kHeadDim + dimension];
   }
   const float denominator = fmaxf(denominator_parts[0], epsilon);
-  output[query_base + dimension] =
-      static_cast<scalar_t>(numerator / denominator);
+  float result = numerator / denominator;
+  if (memory_weight != nullptr) {
+    const float exact = static_cast<float>(
+        exact_output[query_base + dimension]);
+    result = fmaf(memory_weight[query_head], result - exact, exact);
+  }
+  output[query_base + dimension] = static_cast<scalar_t>(result);
 }
 
 template <typename scalar_t>
@@ -119,6 +126,8 @@ torch::Tensor launch_read(
     const torch::Tensor& query,
     const torch::Tensor& matrix,
     const torch::Tensor& normalizer,
+    const torch::Tensor* exact_output,
+    const torch::Tensor* memory_weight,
     float epsilon) {
   auto output = torch::empty_like(query);
   const int query_heads = static_cast<int>(query.size(1));
@@ -130,6 +139,12 @@ torch::Tensor launch_read(
       query.const_data_ptr<scalar_t>(),
       matrix.const_data_ptr<float>(),
       normalizer.const_data_ptr<float>(),
+      exact_output == nullptr
+          ? nullptr
+          : exact_output->const_data_ptr<scalar_t>(),
+      memory_weight == nullptr
+          ? nullptr
+          : memory_weight->const_data_ptr<float>(),
       output.mutable_data_ptr<scalar_t>(),
       query_heads,
       kv_heads,
@@ -159,8 +174,43 @@ torch::Tensor read_linear_memory_cuda(
     double epsilon) {
   if (query.scalar_type() == at::kHalf) {
     return launch_read<at::Half>(
-        query, matrix, normalizer, static_cast<float>(epsilon));
+        query,
+        matrix,
+        normalizer,
+        nullptr,
+        nullptr,
+        static_cast<float>(epsilon));
   }
   return launch_read<at::BFloat16>(
-      query, matrix, normalizer, static_cast<float>(epsilon));
+      query,
+      matrix,
+      normalizer,
+      nullptr,
+      nullptr,
+      static_cast<float>(epsilon));
+}
+
+torch::Tensor mix_linear_memory_cuda(
+    const torch::Tensor& exact_output,
+    const torch::Tensor& query,
+    const torch::Tensor& matrix,
+    const torch::Tensor& normalizer,
+    const torch::Tensor& memory_weight,
+    double epsilon) {
+  if (query.scalar_type() == at::kHalf) {
+    return launch_read<at::Half>(
+        query,
+        matrix,
+        normalizer,
+        &exact_output,
+        &memory_weight,
+        static_cast<float>(epsilon));
+  }
+  return launch_read<at::BFloat16>(
+      query,
+      matrix,
+      normalizer,
+      &exact_output,
+      &memory_weight,
+      static_cast<float>(epsilon));
 }

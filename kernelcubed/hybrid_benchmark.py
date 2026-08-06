@@ -24,6 +24,7 @@ from .decode_attention import decode_attention, load_decode_extension
 from .hybrid_attention import LinearMemoryState, ModelGeometry
 from .hybrid_cuda import (
     load_hybrid_extension,
+    mix_linear_memory_cuda,
     read_linear_memory_cuda,
     update_linear_memory_cuda,
 )
@@ -152,8 +153,8 @@ def benchmark_hybrid_case(
     state = _make_state(spec, compressed_tokens, device)
     evicted_key = key[:1].contiguous()
     evicted_value = value[:1].contiguous()
-    gate = torch.full(
-        (1, spec.num_attention_heads, 1),
+    memory_weight = torch.full(
+        (spec.num_attention_heads,),
         0.5,
         device=device,
         dtype=torch.float32,
@@ -173,8 +174,7 @@ def benchmark_hybrid_case(
 
     def hybrid_decode() -> torch.Tensor:
         exact = decode_attention(query, window_key, window_value)
-        recalled = read_linear_memory_cuda(query, state)
-        return torch.lerp(exact.float(), recalled.float(), gate).to(dtype)
+        return mix_linear_memory_cuda(exact, query, state, memory_weight)
 
     def hybrid_step() -> torch.Tensor:
         update_linear_memory_cuda(state, evicted_key, evicted_value)

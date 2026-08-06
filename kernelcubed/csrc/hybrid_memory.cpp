@@ -13,6 +13,14 @@ torch::Tensor read_linear_memory_cuda(
     const torch::Tensor& matrix,
     const torch::Tensor& normalizer,
     double epsilon);
+
+torch::Tensor mix_linear_memory_cuda(
+    const torch::Tensor& exact_output,
+    const torch::Tensor& query,
+    const torch::Tensor& matrix,
+    const torch::Tensor& normalizer,
+    const torch::Tensor& memory_weight,
+    double epsilon);
 namespace {
 
 constexpr int kHeadDim = 128;
@@ -97,6 +105,57 @@ torch::Tensor read_linear_memory(
   return read_linear_memory_cuda(query, matrix, normalizer, epsilon);
 }
 
+torch::Tensor mix_linear_memory(
+    const torch::Tensor& exact_output,
+    const torch::Tensor& query,
+    const torch::Tensor& matrix,
+    const torch::Tensor& normalizer,
+    const torch::Tensor& memory_weight,
+    double epsilon) {
+  check_state(matrix, normalizer);
+  TORCH_CHECK(query.is_cuda(), "query must be CUDA");
+  TORCH_CHECK(query.is_contiguous(), "query must be contiguous");
+  TORCH_CHECK(
+      query.dim() == 3 && query.size(0) == 1 &&
+          query.size(2) == kHeadDim,
+      "query must have shape [1, query_heads, 128]");
+  TORCH_CHECK(
+      query.size(1) % matrix.size(0) == 0,
+      "query_heads must be divisible by kv_heads");
+  TORCH_CHECK(
+      query.scalar_type() == at::kHalf ||
+          query.scalar_type() == at::kBFloat16,
+      "query must use float16 or bfloat16");
+  TORCH_CHECK(
+      exact_output.sizes() == query.sizes() &&
+          exact_output.scalar_type() == query.scalar_type(),
+      "exact output must match query shape and dtype");
+  TORCH_CHECK(
+      exact_output.is_cuda() && exact_output.is_contiguous(),
+      "exact output must be contiguous CUDA");
+  TORCH_CHECK(
+      memory_weight.is_cuda() && memory_weight.is_contiguous() &&
+          memory_weight.scalar_type() == at::kFloat &&
+          memory_weight.dim() == 1 &&
+          memory_weight.size(0) == query.size(1),
+      "memory weight must be contiguous float32 [query_heads]");
+  TORCH_CHECK(
+      query.get_device() == matrix.get_device() &&
+          exact_output.get_device() == matrix.get_device() &&
+          memory_weight.get_device() == matrix.get_device(),
+      "all inputs must share one GPU");
+  TORCH_CHECK(
+      std::isfinite(epsilon) && epsilon > 0.0,
+      "epsilon must be finite and positive");
+  return mix_linear_memory_cuda(
+      exact_output,
+      query,
+      matrix,
+      normalizer,
+      memory_weight,
+      epsilon);
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
@@ -111,5 +170,15 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
       py::arg("query"),
       py::arg("matrix"),
       py::arg("normalizer"),
+      py::arg("epsilon") = 1e-6);
+  module.def(
+      "mix_linear_memory",
+      &mix_linear_memory,
+      "Read and mix hybrid linear memory (CUDA)",
+      py::arg("exact_output"),
+      py::arg("query"),
+      py::arg("matrix"),
+      py::arg("normalizer"),
+      py::arg("memory_weight"),
       py::arg("epsilon") = 1e-6);
 }

@@ -7,6 +7,7 @@ from kernelcubed.hybrid_attention import (
     linear_memory_read,
 )
 from kernelcubed.hybrid_cuda import (
+    mix_linear_memory_cuda,
     read_linear_memory_cuda,
     update_linear_memory_cuda,
 )
@@ -83,6 +84,20 @@ class HybridCudaTests(unittest.TestCase):
         torch.testing.assert_close(
             actual_read,
             expected_read,
+            atol=2e-2,
+            rtol=2e-2,
+        )
+        exact = torch.randn_like(query)
+        weight = torch.linspace(0.0, 1.0, query.shape[1], device="cuda")
+        expected_mix = torch.lerp(
+            exact.float(),
+            expected_read.float(),
+            weight.view(1, -1, 1),
+        ).to(dtype)
+        actual_mix = mix_linear_memory_cuda(exact, query, actual, weight)
+        torch.testing.assert_close(
+            actual_mix,
+            expected_mix,
             atol=2e-2,
             rtol=2e-2,
         )
