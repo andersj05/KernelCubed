@@ -3,6 +3,11 @@
 Reproducible attention-backend benchmarks for the unmodified Qwen3-0.6B
 architecture.
 
+Development of an opt-in hybrid exact-window plus compressed-memory path is
+tracked in [the hybrid attention design](docs/hybrid-attention.md). That path
+is intentionally classified as an architecture experiment, not an
+output-equivalent kernel optimization.
+
 The first benchmark compares:
 
 - PyTorch scaled dot-product attention (SDPA)
