@@ -1,0 +1,166 @@
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAStream.h>
+#include <torch/extension.h>
+
+#include <cuda.h>
+#include <cuda_runtime.h>
+
+namespace {
+
+constexpr int kHeadDim = 128;
+constexpr int kStateValues = kHeadDim * kHeadDim;
+
+__device__ __forceinline__ float positive_feature(float value) {
+  return value >= 0.0f ? value + 1.0f : __expf(value);
+}
+
+template <typename scalar_t>
+__global__ void update_linear_memory_kernel(
+    float* __restrict__ matrix,
+    float* __restrict__ normalizer,
+    const scalar_t* __restrict__ key,
+    const scalar_t* __restrict__ value,
+    int tokens,
+    int kv_heads) {
+  const int kv_head = blockIdx.x;
+  const int thread = threadIdx.x;
+  const int token_stride = kv_heads * kHeadDim;
+
+  for (int index = thread; index < kStateValues; index += blockDim.x) {
+    const int feature = index / kHeadDim;
+    const int dimension = index % kHeadDim;
+    float delta = 0.0f;
+    for (int token = 0; token < tokens; ++token) {
+      const int base = token * token_stride + kv_head * kHeadDim;
+      const float key_feature = positive_feature(
+          static_cast<float>(key[base + feature]));
+      delta += key_feature * static_cast<float>(value[base + dimension]);
+    }
+    matrix[kv_head * kStateValues + index] += delta;
+  }
+
+  if (thread < kHeadDim) {
+    float delta = 0.0f;
+    for (int token = 0; token < tokens; ++token) {
+      const int base = token * token_stride + kv_head * kHeadDim;
+      delta += positive_feature(static_cast<float>(key[base + thread]));
+    }
+    normalizer[kv_head * kHeadDim + thread] += delta;
+  }
+}
+
+template <typename scalar_t>
+__global__ void read_linear_memory_kernel(
+    const scalar_t* __restrict__ query,
+    const float* __restrict__ matrix,
+    const float* __restrict__ normalizer,
+    scalar_t* __restrict__ output,
+    int query_heads,
+    int kv_heads,
+    float epsilon) {
+  __shared__ float denominator_parts[kHeadDim];
+  const int query_head = blockIdx.x;
+  const int dimension = threadIdx.x;
+  const int group_size = query_heads / kv_heads;
+  const int kv_head = query_head / group_size;
+  const int query_base = query_head * kHeadDim;
+  const int normalizer_base = kv_head * kHeadDim;
+  const int matrix_base = kv_head * kStateValues;
+
+  const float query_feature = positive_feature(
+      static_cast<float>(query[query_base + dimension]));
+  denominator_parts[dimension] =
+      query_feature * normalizer[normalizer_base + dimension];
+  __syncthreads();
+
+  for (int offset = kHeadDim / 2; offset > 0; offset /= 2) {
+    if (dimension < offset) {
+      denominator_parts[dimension] += denominator_parts[dimension + offset];
+    }
+    __syncthreads();
+  }
+
+  float numerator = 0.0f;
+#pragma unroll
+  for (int feature = 0; feature < kHeadDim; ++feature) {
+    const float feature_value = positive_feature(
+        static_cast<float>(query[query_base + feature]));
+    numerator += feature_value *
+        matrix[matrix_base + feature * kHeadDim + dimension];
+  }
+  const float denominator = fmaxf(denominator_parts[0], epsilon);
+  output[query_base + dimension] =
+      static_cast<scalar_t>(numerator / denominator);
+}
+
+template <typename scalar_t>
+void launch_update(
+    torch::Tensor& matrix,
+    torch::Tensor& normalizer,
+    const torch::Tensor& key,
+    const torch::Tensor& value) {
+  const int tokens = static_cast<int>(key.size(0));
+  const int kv_heads = static_cast<int>(key.size(1));
+  const dim3 grid(kv_heads);
+  const dim3 block(256);
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream();
+  update_linear_memory_kernel<scalar_t><<<grid, block, 0, stream>>>(
+      matrix.mutable_data_ptr<float>(),
+      normalizer.mutable_data_ptr<float>(),
+      key.const_data_ptr<scalar_t>(),
+      value.const_data_ptr<scalar_t>(),
+      tokens,
+      kv_heads);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+template <typename scalar_t>
+torch::Tensor launch_read(
+    const torch::Tensor& query,
+    const torch::Tensor& matrix,
+    const torch::Tensor& normalizer,
+    float epsilon) {
+  auto output = torch::empty_like(query);
+  const int query_heads = static_cast<int>(query.size(1));
+  const int kv_heads = static_cast<int>(matrix.size(0));
+  const dim3 grid(query_heads);
+  const dim3 block(kHeadDim);
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream();
+  read_linear_memory_kernel<scalar_t><<<grid, block, 0, stream>>>(
+      query.const_data_ptr<scalar_t>(),
+      matrix.const_data_ptr<float>(),
+      normalizer.const_data_ptr<float>(),
+      output.mutable_data_ptr<scalar_t>(),
+      query_heads,
+      kv_heads,
+      epsilon);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return output;
+}
+
+}  // namespace
+
+void update_linear_memory_cuda(
+    torch::Tensor& matrix,
+    torch::Tensor& normalizer,
+    const torch::Tensor& key,
+    const torch::Tensor& value) {
+  if (key.scalar_type() == at::kHalf) {
+    launch_update<at::Half>(matrix, normalizer, key, value);
+  } else {
+    launch_update<at::BFloat16>(matrix, normalizer, key, value);
+  }
+}
+
+torch::Tensor read_linear_memory_cuda(
+    const torch::Tensor& query,
+    const torch::Tensor& matrix,
+    const torch::Tensor& normalizer,
+    double epsilon) {
+  if (query.scalar_type() == at::kHalf) {
+    return launch_read<at::Half>(
+        query, matrix, normalizer, static_cast<float>(epsilon));
+  }
+  return launch_read<at::BFloat16>(
+      query, matrix, normalizer, static_cast<float>(epsilon));
+}
