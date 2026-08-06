@@ -10,7 +10,7 @@ attention states instead of remaining in Transformers' full ``DynamicCache``.
 from __future__ import annotations
 
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 import torch
@@ -22,6 +22,7 @@ from .hybrid_attention import (
     WindowAllocation,
     WindowPolicy,
     allocate_cuda_window,
+    tiered_bank_capacity,
 )
 
 
@@ -383,6 +384,15 @@ class HybridDynamicCache(Cache):
         if window_tokens is None:
             if parameter.device.type != "cuda":
                 raise ValueError("window_tokens is required for a model that is not on CUDA")
+            reserved_banks = tiered_bank_capacity(
+                config.max_position_embeddings,
+                base_chunk_tokens=base_chunk_tokens,
+                banks_per_level=banks_per_level,
+            )
+            allocation_policy = replace(
+                policy,
+                state_banks=max(policy.state_banks, reserved_banks),
+            )
             geometry = ModelGeometry(
                 config.num_hidden_layers,
                 config.num_key_value_heads,
@@ -391,7 +401,7 @@ class HybridDynamicCache(Cache):
             )
             allocation = allocate_cuda_window(
                 geometry,
-                policy,
+                allocation_policy,
                 device=parameter.device,
             )
             window_tokens = allocation.window_tokens

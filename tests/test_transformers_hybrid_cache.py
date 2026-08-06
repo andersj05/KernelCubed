@@ -5,9 +5,11 @@ import torch.nn.functional as F
 
 from kernelcubed.hybrid_attention import (
     LinearMemoryState,
+    ModelGeometry,
     WindowPolicy,
     exact_window_decode,
     read_tiered_linear_memory,
+    tiered_bank_capacity,
 )
 from kernelcubed.hybrid_transformers_backend import (
     get_hybrid_backend_stats,
@@ -304,6 +306,43 @@ class TinyQwenHybridIntegrationTests(unittest.TestCase):
             self.assertEqual(layer.get_seq_length(), 7)
             self.assertEqual(layer.physical_length, 4)
             self.assertEqual(layer.memory_token_count, 3)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is required")
+    def test_auto_allocator_reserves_the_full_tiered_hierarchy(self) -> None:
+        from transformers import Qwen3Config, Qwen3ForCausalLM
+
+        config = Qwen3Config(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=8,
+            max_position_embeddings=128,
+        )
+        model = Qwen3ForCausalLM(config).eval().to("cuda")
+        policy = WindowPolicy(
+            minimum_tokens=2,
+            maximum_tokens=16,
+            sink_tokens=1,
+            alignment=1,
+            reserve_bytes=0,
+        )
+        cache = HybridDynamicCache.for_model(
+            model,
+            policy=policy,
+            base_chunk_tokens=2,
+        )
+        reserved_banks = tiered_bank_capacity(
+            model.config.max_position_embeddings,
+            base_chunk_tokens=2,
+        )
+        geometry = ModelGeometry(2, 2, 8, 4)
+        self.assertEqual(
+            cache.allocation.compressed_state_bytes,
+            geometry.compressed_state_bytes(banks=reserved_banks),
+        )
 
 
 if __name__ == "__main__":
