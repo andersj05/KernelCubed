@@ -16,6 +16,7 @@ from typing import Any, Protocol
 import torch
 from transformers.cache_utils import Cache, CacheLayerMixin
 
+from .cuda_tiered_memory import CudaTieredLinearMemory
 from .hybrid_attention import (
     ModelGeometry,
     TieredLinearMemory,
@@ -27,6 +28,7 @@ from .hybrid_attention import (
 
 
 HYBRID_RUNTIME_ATTRIBUTE = "_kernelcubed_hybrid_runtime"
+MemoryBackend = TieredLinearMemory | CudaTieredLinearMemory
 
 
 class GateProvider(Protocol):
@@ -43,7 +45,7 @@ class HybridAttentionRuntime:
 
     owner_id: int
     layer_idx: int
-    memory: TieredLinearMemory
+    memory: MemoryBackend
     exact_positions: torch.Tensor
     query_positions: torch.Tensor
     initial_prefill: bool
@@ -98,7 +100,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         self.keys: torch.Tensor | None = None
         self.values: torch.Tensor | None = None
         self.exact_positions: torch.Tensor | None = None
-        self.memory: TieredLinearMemory | None = None
+        self.memory: MemoryBackend | None = None
         self.cumulative_length = 0
         self.is_initialized = False
 
@@ -115,6 +117,28 @@ class HybridKVCacheLayer(CacheLayerMixin):
         if not self.is_initialized or self.keys is None:
             return 0
         return self.keys.shape[-2]
+
+
+    def _new_memory(self) -> MemoryBackend:
+        if (
+            self.device.type == "cuda"
+            and self.head_dim == 128
+            and self.dtype in (torch.float16, torch.bfloat16)
+        ):
+            return CudaTieredLinearMemory(
+                self.num_kv_heads,
+                self.head_dim,
+                base_chunk_tokens=self.base_chunk_tokens,
+                banks_per_level=self.banks_per_level,
+                device=self.device,
+            )
+        return TieredLinearMemory(
+            self.num_kv_heads,
+            self.head_dim,
+            base_chunk_tokens=self.base_chunk_tokens,
+            banks_per_level=self.banks_per_level,
+            device=self.device,
+        )
 
     def lazy_initialization(
         self,
@@ -136,13 +160,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         self.exact_positions = torch.empty(
             0, dtype=torch.long, device=self.device
         )
-        self.memory = TieredLinearMemory(
-            self.num_kv_heads,
-            self.head_dim,
-            base_chunk_tokens=self.base_chunk_tokens,
-            banks_per_level=self.banks_per_level,
-            device=self.device,
-        )
+        self.memory = self._new_memory()
         self.is_initialized = True
 
     def _validate_new_states(
@@ -307,13 +325,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         self.keys = torch.empty(empty_shape, dtype=self.dtype, device=self.device)
         self.values = torch.empty_like(self.keys)
         self.exact_positions = torch.empty(0, dtype=torch.long, device=self.device)
-        self.memory = TieredLinearMemory(
-            self.num_kv_heads,
-            self.head_dim,
-            base_chunk_tokens=self.base_chunk_tokens,
-            banks_per_level=self.banks_per_level,
-            device=self.device,
-        )
+        self.memory = self._new_memory()
         self.cumulative_length = 0
 
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:

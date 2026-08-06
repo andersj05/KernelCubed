@@ -7,8 +7,10 @@ from typing import Any
 
 import torch
 
+from .cuda_tiered_memory import CudaTieredLinearMemory
 from .decode_attention import decode_attention
 from .hybrid_attention import exact_window_decode, read_tiered_linear_memory
+from .hybrid_cuda import mix_tiered_linear_memory_cuda
 from .transformers_hybrid_cache import (
     HYBRID_RUNTIME_ATTRIBUTE,
     HybridAttentionRuntime,
@@ -110,15 +112,21 @@ def _resolve_gate_logits(
     query_heads: int,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    banks = runtime.memory.banks()
+    memory = runtime.memory
     if runtime.gates is None:
-        memory_logits = torch.full(
-            (query_heads,),
-            runtime.default_memory_gate_logit,
-            dtype=torch.float32,
-            device=device,
-        )
-        return memory_logits, None
+        if isinstance(memory, CudaTieredLinearMemory):
+            memory_logits = memory.default_memory_logits(
+                query_heads,
+                runtime.default_memory_gate_logit,
+            )
+        else:
+            memory_logits = torch.full(
+                (query_heads,),
+                runtime.default_memory_gate_logit,
+                dtype=torch.float32,
+                device=device,
+            )
+        return memory_logits.contiguous(), None
 
     memory_logits = runtime.gates.memory_logits(runtime.layer_idx).to(
         device=device,
@@ -129,18 +137,21 @@ def _resolve_gate_logits(
     if memory_logits.shape != (query_heads,):
         raise ValueError("distilled memory logits do not match query heads")
 
-    levels = torch.tensor(
-        [bank.level for bank in banks],
-        dtype=torch.long,
-        device=device,
-    )
+    if isinstance(memory, CudaTieredLinearMemory):
+        levels = memory.active_levels
+    else:
+        levels = torch.tensor(
+            [bank.level for bank in memory.banks()],
+            dtype=torch.long,
+            device=device,
+        )
     bank_logits = runtime.gates.bank_logits(runtime.layer_idx, levels).to(
         device=device,
         dtype=torch.float32,
     )
-    if bank_logits.shape != (len(banks), query_heads):
+    if bank_logits.shape != (memory.num_banks, query_heads):
         raise ValueError("distilled age logits must have shape [banks, query_heads]")
-    return memory_logits, bank_logits
+    return memory_logits.contiguous(), bank_logits.contiguous()
 
 
 def hybrid_attention_forward(
@@ -218,17 +229,31 @@ def hybrid_attention_forward(
         query_heads=query.shape[1],
         device=query.device,
     )
-    recalled = read_tiered_linear_memory(
-        query_nhd,
-        runtime.memory,
-        bank_logits,
-    ).output
-    memory_weight = torch.sigmoid(memory_logits).view(1, -1, 1)
-    output = torch.lerp(
-        exact.float(),
-        recalled.float(),
-        memory_weight,
-    ).to(query.dtype)
+    if isinstance(runtime.memory, CudaTieredLinearMemory):
+        if bank_logits is None:
+            bank_logits = runtime.memory.ungated_bank_logits(query.shape[1])
+        output = mix_tiered_linear_memory_cuda(
+            exact.contiguous(),
+            query_nhd,
+            runtime.memory.matrices,
+            runtime.memory.normalizers,
+            runtime.memory.active_slots,
+            bank_logits,
+            memory_logits,
+            runtime.memory.partial_workspace(query.shape[1]),
+        )
+    else:
+        recalled = read_tiered_linear_memory(
+            query_nhd,
+            runtime.memory,
+            bank_logits,
+        ).output
+        memory_weight = torch.sigmoid(memory_logits).view(1, -1, 1)
+        output = torch.lerp(
+            exact.float(),
+            recalled.float(),
+            memory_weight,
+        ).to(query.dtype)
     _memory_decode_calls += 1
     return output.unsqueeze(0), None
 

@@ -3,6 +3,7 @@ import unittest
 import torch
 import torch.nn.functional as F
 
+from kernelcubed.cuda_tiered_memory import CudaTieredLinearMemory
 from kernelcubed.hybrid_attention import (
     LinearMemoryState,
     ModelGeometry,
@@ -212,6 +213,92 @@ class HybridTransformersBackendTests(unittest.TestCase):
             torch.zeros(layer.memory.num_banks, 2),
         ).output
         torch.testing.assert_close(actual[0], expected)
+
+
+
+@unittest.skipUnless(torch.cuda.is_available(), "CUDA is required")
+class HybridTransformersCudaTests(unittest.TestCase):
+    def test_decode_uses_native_tiered_pool_and_split_bank_kernel(self) -> None:
+        reset_hybrid_backend_stats()
+        device = torch.device("cuda", torch.cuda.current_device())
+        module = torch.nn.Linear(1, 1, bias=False, device=device)
+        module.num_key_value_groups = 2
+        module.is_causal = True
+        module.eval()
+        layer = HybridKVCacheLayer(
+            layer_idx=0,
+            exact_window_tokens=8,
+            sink_tokens=1,
+            num_kv_heads=8,
+            head_dim=128,
+            attention_module=module,
+            gates=_MemoryOnlyGates(query_heads=16),
+            base_chunk_tokens=2,
+        )
+        generator = torch.Generator(device=device).manual_seed(131)
+        key = torch.randn(
+            1,
+            8,
+            15,
+            128,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        value = torch.randn(
+            key.shape,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        layer.update(key, value)
+        new_key = torch.randn(
+            1,
+            8,
+            1,
+            128,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        new_value = torch.randn(
+            new_key.shape,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        returned_key, returned_value = layer.update(new_key, new_value)
+        self.assertIsInstance(layer.memory, CudaTieredLinearMemory)
+        self.assertGreater(layer.memory.num_banks, 1)
+
+        query = torch.randn(
+            1,
+            16,
+            1,
+            128,
+            device=device,
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        expected = read_tiered_linear_memory(
+            query[0].transpose(0, 1),
+            layer.memory,
+            torch.zeros(
+                layer.memory.num_banks,
+                16,
+                dtype=torch.float32,
+                device=device,
+            ),
+        ).output
+        actual, _ = hybrid_attention_forward(
+            module,
+            query,
+            returned_key,
+            returned_value,
+            None,
+        )
+        torch.testing.assert_close(actual[0], expected, atol=4e-2, rtol=4e-2)
+        self.assertEqual(get_hybrid_backend_stats().memory_decode_calls, 1)
 
 
 class TinyQwenHybridIntegrationTests(unittest.TestCase):
