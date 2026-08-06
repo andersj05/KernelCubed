@@ -157,9 +157,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         )
         self.keys = torch.empty(empty_shape, dtype=self.dtype, device=self.device)
         self.values = torch.empty_like(self.keys)
-        self.exact_positions = torch.empty(
-            0, dtype=torch.long, device=self.device
-        )
+        self.exact_positions = torch.empty(0, dtype=torch.long)
         self.memory = self._new_memory()
         self.is_initialized = True
 
@@ -217,6 +215,58 @@ class HybridKVCacheLayer(CacheLayerMixin):
             ),
         )
 
+
+    def _update_full_window_decode(
+        self,
+        key_states: torch.Tensor,
+        value_states: torch.Tensor,
+        query_positions: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Evict and compact a full exact window with one K/V concat each."""
+        assert self.keys is not None
+        assert self.values is not None
+        assert self.exact_positions is not None
+        assert self.memory is not None
+
+        recent_start = self.sink_tokens
+        evicted_key = self.keys[
+            0, :, recent_start : recent_start + 1, :
+        ].transpose(0, 1).contiguous()
+        evicted_value = self.values[
+            0, :, recent_start : recent_start + 1, :
+        ].transpose(0, 1).contiguous()
+        self.memory.append(evicted_key, evicted_value)
+        self.keys = torch.cat(
+            (
+                self.keys[:, :, :recent_start, :],
+                self.keys[:, :, recent_start + 1 :, :],
+                key_states,
+            ),
+            dim=-2,
+        )
+        self.values = torch.cat(
+            (
+                self.values[:, :, :recent_start, :],
+                self.values[:, :, recent_start + 1 :, :],
+                value_states,
+            ),
+            dim=-2,
+        )
+        self.exact_positions = torch.cat(
+            (
+                self.exact_positions[:recent_start],
+                self.exact_positions[recent_start + 1 :],
+                query_positions,
+            )
+        )
+        self.cumulative_length += 1
+        self._publish_runtime(
+            query_positions=query_positions,
+            returned_positions=self.exact_positions,
+            initial_prefill=False,
+        )
+        return self.keys, self.values
+
     def update(
         self,
         key_states: torch.Tensor,
@@ -246,9 +296,14 @@ class HybridKVCacheLayer(CacheLayerMixin):
             previous_length,
             previous_length + query_length,
             dtype=torch.long,
-            device=self.device,
         )
         initial_prefill = previous_length == 0 and query_length > 1
+        if query_length == 1 and self.physical_length == self.exact_window_tokens:
+            return self._update_full_window_decode(
+                key_states,
+                value_states,
+                query_positions,
+            )
 
         sink_length = min(self.sink_tokens, self.physical_length)
         sink_key = self.keys[:, :, :sink_length, :]
@@ -324,7 +379,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         empty_shape = (self.batch_size, self.num_kv_heads, 0, self.head_dim)
         self.keys = torch.empty(empty_shape, dtype=self.dtype, device=self.device)
         self.values = torch.empty_like(self.keys)
-        self.exact_positions = torch.empty(0, dtype=torch.long, device=self.device)
+        self.exact_positions = torch.empty(0, dtype=torch.long)
         self.memory = self._new_memory()
         self.cumulative_length = 0
 

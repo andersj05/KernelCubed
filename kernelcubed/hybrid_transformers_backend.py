@@ -215,7 +215,11 @@ def hybrid_attention_forward(
         raise RuntimeError("hybrid cache decode is inference-only")
     if runtime.exact_positions.numel() != key.shape[-2]:
         raise RuntimeError("cache position metadata does not match physical KV")
-    if torch.any(runtime.exact_positions > runtime.query_positions[-1]):
+    if (
+        runtime.exact_positions.numel()
+        and runtime.exact_positions[-1].item()
+        > runtime.query_positions[-1].item()
+    ):
         raise RuntimeError("hybrid exact cache contains a future token")
 
     exact = _exact_decode(query, key, value, scaling=scaling)
