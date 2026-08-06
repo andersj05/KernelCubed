@@ -2,6 +2,7 @@ import unittest
 
 import torch
 
+from kernelcubed.cuda_tiered_memory import CudaTieredLinearMemory
 from kernelcubed.hybrid_attention import (
     LinearMemoryState,
     TieredLinearMemory,
@@ -105,6 +106,115 @@ class HybridCudaTests(unittest.TestCase):
             rtol=2e-2,
         )
 
+
+
+    def test_cuda_tiered_pool_grows_and_preserves_bank_semantics(self) -> None:
+        generator = torch.Generator(device="cuda").manual_seed(113)
+        device = torch.device("cuda", torch.cuda.current_device())
+        dtype = torch.bfloat16
+        key = torch.randn(
+            73,
+            8,
+            128,
+            device=device,
+            dtype=dtype,
+            generator=generator,
+        )
+        value = torch.randn(
+            73,
+            8,
+            128,
+            device=device,
+            dtype=dtype,
+            generator=generator,
+        )
+        reference = TieredLinearMemory(
+            8,
+            128,
+            base_chunk_tokens=4,
+            banks_per_level=2,
+            device=device,
+        )
+        actual = CudaTieredLinearMemory(
+            8,
+            128,
+            base_chunk_tokens=4,
+            banks_per_level=2,
+            device=device,
+            initial_capacity=2,
+        )
+        reference.append(key, value)
+        actual.append(key, value)
+        self.assertGreater(actual.capacity, 2)
+        self.assertEqual(actual.total_tokens, reference.total_tokens)
+        self.assertEqual(actual.num_banks, reference.num_banks)
+        self.assertEqual(
+            actual.active_slots.unique().numel(),
+            actual.num_banks,
+        )
+        self.assertEqual(
+            actual.active_levels.cpu().tolist(),
+            [bank.level for bank in reference.banks()],
+        )
+
+        expected_state = reference.merged_state()
+        actual_state = actual.merged_state()
+        torch.testing.assert_close(
+            actual_state.matrix,
+            expected_state.matrix,
+            atol=1e-2,
+            rtol=2e-3,
+        )
+        torch.testing.assert_close(
+            actual_state.normalizer,
+            expected_state.normalizer,
+            atol=1e-2,
+            rtol=2e-3,
+        )
+
+        query = torch.randn(
+            1,
+            16,
+            128,
+            device=device,
+            dtype=dtype,
+            generator=generator,
+        )
+        exact = torch.randn(
+            query.shape,
+            device=device,
+            dtype=dtype,
+            generator=generator,
+        )
+        bank_logits = torch.randn(
+            actual.num_banks,
+            16,
+            device=device,
+            dtype=torch.float32,
+            generator=generator,
+        )
+        memory_logits = torch.linspace(-1.0, 1.0, 16, device=device)
+        expected_recall = read_tiered_linear_memory(
+            query,
+            reference,
+            bank_logits,
+        ).output
+        expected = torch.lerp(
+            exact.float(),
+            expected_recall.float(),
+            torch.sigmoid(memory_logits).view(1, -1, 1),
+        ).to(dtype)
+        output = mix_tiered_linear_memory_cuda(
+            exact,
+            query,
+            actual.matrices,
+            actual.normalizers,
+            actual.active_slots,
+            bank_logits,
+            memory_logits,
+            actual.partial_workspace(16),
+        )
+        torch.testing.assert_close(output, expected, atol=4e-2, rtol=4e-2)
 
     def test_parallel_tiered_mix_matches_reference(self) -> None:
         generator = torch.Generator(device="cuda").manual_seed(91)
