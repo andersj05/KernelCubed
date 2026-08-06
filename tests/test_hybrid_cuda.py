@@ -4,10 +4,13 @@ import torch
 
 from kernelcubed.hybrid_attention import (
     LinearMemoryState,
+    TieredLinearMemory,
     linear_memory_read,
+    read_tiered_linear_memory,
 )
 from kernelcubed.hybrid_cuda import (
     mix_linear_memory_cuda,
+    mix_tiered_linear_memory_cuda,
     read_linear_memory_cuda,
     update_linear_memory_cuda,
 )
@@ -100,6 +103,102 @@ class HybridCudaTests(unittest.TestCase):
             expected_mix,
             atol=2e-2,
             rtol=2e-2,
+        )
+
+
+    def test_parallel_tiered_mix_matches_reference(self) -> None:
+        generator = torch.Generator(device="cuda").manual_seed(91)
+        dtype = torch.bfloat16
+        memory = TieredLinearMemory(
+            8,
+            128,
+            base_chunk_tokens=2,
+            banks_per_level=2,
+            device=torch.device("cuda", torch.cuda.current_device()),
+        )
+        key = torch.randn(
+            29,
+            8,
+            128,
+            device="cuda",
+            dtype=dtype,
+            generator=generator,
+        )
+        value = torch.randn(
+            29,
+            8,
+            128,
+            device="cuda",
+            dtype=dtype,
+            generator=generator,
+        )
+        memory.append(key, value)
+        banks = memory.banks()
+        self.assertGreater(len(banks), 1)
+
+        capacity = len(banks) + 3
+        matrices = torch.zeros(
+            capacity, 8, 128, 128, device="cuda", dtype=torch.float32
+        )
+        normalizers = torch.zeros(
+            capacity, 8, 128, device="cuda", dtype=torch.float32
+        )
+        slot_order = list(range(capacity - 1, capacity - len(banks) - 1, -1))
+        for slot, bank in zip(slot_order, banks):
+            matrices[slot].copy_(bank.state.matrix)
+            normalizers[slot].copy_(bank.state.normalizer)
+        active_slots = torch.tensor(
+            slot_order, device="cuda", dtype=torch.int32
+        )
+        query = torch.randn(
+            1,
+            16,
+            128,
+            device="cuda",
+            dtype=dtype,
+            generator=generator,
+        )
+        exact = torch.randn(
+            query.shape,
+            device="cuda",
+            dtype=dtype,
+            generator=generator,
+        )
+        bank_logits = torch.randn(
+            len(banks),
+            16,
+            device="cuda",
+            dtype=torch.float32,
+            generator=generator,
+        )
+        memory_logits = torch.linspace(-2.0, 2.0, 16, device="cuda")
+        partials = torch.empty(
+            capacity, 16, 129, device="cuda", dtype=torch.float32
+        )
+
+        recalled = read_tiered_linear_memory(
+            query, memory, bank_logits
+        ).output
+        expected = torch.lerp(
+            exact.float(),
+            recalled.float(),
+            torch.sigmoid(memory_logits).view(1, -1, 1),
+        ).to(dtype)
+        actual = mix_tiered_linear_memory_cuda(
+            exact,
+            query,
+            matrices,
+            normalizers,
+            active_slots,
+            bank_logits,
+            memory_logits,
+            partials,
+        )
+        torch.testing.assert_close(
+            actual,
+            expected,
+            atol=3e-2,
+            rtol=3e-2,
         )
 
     def test_single_bfloat16_update_and_read(self) -> None:

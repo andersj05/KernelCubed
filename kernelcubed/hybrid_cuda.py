@@ -44,7 +44,7 @@ def load_hybrid_extension(verbose: bool = False) -> ModuleType:
     from torch.utils.cpp_extension import load
 
     return load(
-        name="kernelcubed_hybrid_memory_v2",
+        name="kernelcubed_hybrid_memory_v3",
         sources=[
             str(SOURCE_DIRECTORY / "hybrid_memory.cpp"),
             str(SOURCE_DIRECTORY / "hybrid_memory.cu"),
@@ -179,5 +179,105 @@ def mix_linear_memory_cuda(
         state.matrix,
         state.normalizer,
         memory_weight,
+        epsilon,
+    )
+
+
+def mix_tiered_linear_memory_cuda(
+    exact_output: torch.Tensor,
+    query: torch.Tensor,
+    matrices: torch.Tensor,
+    normalizers: torch.Tensor,
+    active_slots: torch.Tensor,
+    bank_gate_logits: torch.Tensor,
+    memory_gate_logits: torch.Tensor,
+    partials: torch.Tensor,
+    *,
+    epsilon: float = 1e-6,
+) -> torch.Tensor:
+    """Read independent memory banks in parallel and fuse their gated mix."""
+    if query.ndim != 3 or query.shape[0] != 1 or query.shape[2] != 128:
+        raise ValueError("query must have shape [1, query_heads, 128]")
+    if query.dtype not in (torch.float16, torch.bfloat16):
+        raise TypeError("CUDA tiered-memory mixing requires float16 or bfloat16")
+    if not query.is_cuda or not query.is_contiguous():
+        raise ValueError("query must be contiguous and on CUDA")
+    if exact_output.shape != query.shape:
+        raise ValueError("exact_output must have the same shape as query")
+    if (
+        exact_output.dtype != query.dtype
+        or exact_output.device != query.device
+        or not exact_output.is_contiguous()
+    ):
+        raise ValueError("exact_output must match query device and dtype")
+    if (
+        matrices.ndim != 4
+        or matrices.shape[0] < 1
+        or matrices.shape[1] < 1
+        or matrices.shape[2:] != (128, 128)
+    ):
+        raise ValueError("matrices must have shape [slots, kv_heads, 128, 128]")
+    if normalizers.shape != matrices.shape[:2] + (128,):
+        raise ValueError("normalizers must have shape [slots, kv_heads, 128]")
+    if query.shape[1] % matrices.shape[1]:
+        raise ValueError("query_heads must be divisible by memory KV heads")
+    state_tensors = (matrices, normalizers)
+    if any(
+        tensor.dtype != torch.float32
+        or not tensor.is_cuda
+        or tensor.device != query.device
+        or not tensor.is_contiguous()
+        for tensor in state_tensors
+    ):
+        raise ValueError("tiered state must be contiguous float32 on query GPU")
+    if (
+        active_slots.ndim != 1
+        or active_slots.numel() < 1
+        or active_slots.numel() > matrices.shape[0]
+        or active_slots.dtype != torch.int32
+        or not active_slots.is_cuda
+        or active_slots.device != query.device
+        or not active_slots.is_contiguous()
+    ):
+        raise ValueError("active_slots must be non-empty contiguous CUDA int32")
+    expected_bank_logits = (active_slots.numel(), query.shape[1])
+    if bank_gate_logits.shape != expected_bank_logits:
+        raise ValueError(
+            "bank_gate_logits must have shape [active_banks, query_heads]"
+        )
+    if memory_gate_logits.shape != (query.shape[1],):
+        raise ValueError("memory_gate_logits must have shape [query_heads]")
+    gate_tensors = (bank_gate_logits, memory_gate_logits)
+    if any(
+        tensor.dtype != torch.float32
+        or not tensor.is_cuda
+        or tensor.device != query.device
+        or not tensor.is_contiguous()
+        for tensor in gate_tensors
+    ):
+        raise ValueError("gate logits must be contiguous float32 on query GPU")
+    if (
+        partials.ndim != 3
+        or partials.shape[0] < active_slots.numel()
+        or partials.shape[1:] != (query.shape[1], 129)
+        or partials.dtype != torch.float32
+        or not partials.is_cuda
+        or partials.device != query.device
+        or not partials.is_contiguous()
+    ):
+        raise ValueError(
+            "partials must be contiguous float32 [slots, query_heads, 129]"
+        )
+    if epsilon <= 0:
+        raise ValueError("epsilon must be positive")
+    return load_hybrid_extension().mix_tiered_linear_memory(
+        exact_output,
+        query,
+        matrices,
+        normalizers,
+        active_slots,
+        bank_gate_logits,
+        memory_gate_logits,
+        partials,
         epsilon,
     )
