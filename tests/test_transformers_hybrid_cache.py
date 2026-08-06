@@ -265,6 +265,46 @@ class TinyQwenHybridIntegrationTests(unittest.TestCase):
             self.assertEqual(layer.physical_length, 4)
             self.assertEqual(layer.memory_token_count, 3)
 
+    def test_qwen_generate_accepts_the_hybrid_cache(self) -> None:
+        from transformers import Qwen3Config, Qwen3ForCausalLM
+
+        config = Qwen3Config(
+            vocab_size=64,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=8,
+            max_position_embeddings=128,
+        )
+        model = Qwen3ForCausalLM(config).eval()
+        policy = WindowPolicy(
+            minimum_tokens=2,
+            maximum_tokens=16,
+            sink_tokens=1,
+            alignment=1,
+            reserve_bytes=0,
+        )
+        cache = enable_hybrid_attention(
+            model,
+            window_tokens=4,
+            policy=policy,
+            base_chunk_tokens=2,
+        )
+        with torch.no_grad():
+            generated = model.generate(
+                torch.tensor([[1, 2, 3, 4, 5, 6]]),
+                past_key_values=cache,
+                max_new_tokens=2,
+                do_sample=False,
+            )
+        self.assertEqual(generated.shape, (1, 8))
+        for layer in cache.layers:
+            self.assertEqual(layer.get_seq_length(), 7)
+            self.assertEqual(layer.physical_length, 4)
+            self.assertEqual(layer.memory_token_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
