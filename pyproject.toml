@@ -20,6 +20,7 @@ dev = ["pytest>=8"]
 
 [project.scripts]
 kernelcubed-bench = "kernelcubed.benchmark:main"
+kernelcubed-hybrid-bench = "kernelcubed.hybrid_benchmark:main"
 kernelcubed-swe = "kernelcubed.swebench:main"
 
 kernelcubed-chat = "kernelcubed.chat:main"
