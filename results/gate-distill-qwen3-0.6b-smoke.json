@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "kind": "attention_output_gate_distillation_smoke",
+  "date": "2026-08-06",
+  "model": "/home/base/ai/qwen3-0.6b/model",
+  "teacher": "unmodified full softmax attention via Transformers SDPA",
+  "corpus": "one synthetic systems-engineering prompt",
+  "sequence_length": 128,
+  "geometry": {
+    "layers": 28,
+    "query_heads": 16,
+    "kv_heads": 8,
+    "head_dim": 128
+  },
+  "hybrid": {
+    "window_tokens": 32,
+    "sink_tokens": 4,
+    "recent_tokens": 28,
+    "base_chunk_tokens": 8,
+    "banks_per_level": 2
+  },
+  "sampling": {
+    "target_positions_per_layer": 2,
+    "examples": 56
+  },
+  "optimization": {
+    "parameters": [
+      "memory_gate_logits",
+      "age_gate_intercepts",
+      "age_gate_slopes"
+    ],
+    "steps": 10,
+    "learning_rate": 0.03,
+    "cosine_weight": 0.1,
+    "initial_loss": 0.1958627551794052,
+    "final_loss": 0.15404127538204193,
+    "relative_loss_reduction": 0.2135244128423287,
+    "final_mse": 0.14149191975593567,
+    "final_cosine_distance": 0.12549352645874023,
+    "loss_history": [
+      0.1958627551794052,
+      0.19055725634098053,
+      0.1855287253856659,
+      0.18076127767562866,
+      0.1762515753507614,
+      0.1719861626625061,
+      0.16795824468135834,
+      0.16415967047214508,
+      0.16057966649532318,
+      0.15720948576927185,
+      0.15404127538204193
+    ]
+  },
+  "learned_parameter_ranges": {
+    "memory_gate_logits": {
+      "min": -2.294823169708252,
+      "mean": -2.2798449993133545,
+      "max": -1.6994519233703613
+    },
+    "age_gate_intercepts": {
+      "min": 1.6904387474060059,
+      "mean": 1.881402611732483,
+      "max": 2.2642734050750732
+    },
+    "age_gate_slopes": {
+      "min": -0.5524836182594299,
+      "mean": -0.3800780773162842,
+      "max": 0.04530233144760132
+    }
+  },
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "torch": "2.11.0+cu130",
+    "transformers": "5.14.1",
+    "cuda_runtime": "13.0"
+  },
+  "checkpoint_bytes": 8478,
+  "qualification": "Pipeline smoke only. It is not a held-out quality, perplexity, retrieval, or end-to-end inference result."
+}

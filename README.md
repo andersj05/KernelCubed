@@ -193,6 +193,29 @@ kernel and memory-scaling baseline only. The 0.5 gate and representative state
 values are not a model-quality result; Qwen integration must keep this path
 disabled until gates are distilled and perplexity/retrieval regressions pass.
 
+The opt-in Transformers integration now replaces full `DynamicCache` storage
+for batch-one Qwen generation. The request-time allocator sizes the exact
+window from free VRAM and reserves the complete logarithmic bank hierarchy for
+the model's maximum context. Initial prefill remains full causal attention;
+single-token decode then reads pinned/recent KV plus compressed age banks.
+
+Distill the per-layer/head local-memory and age-level gates from the unmodified
+full-attention teacher:
+
+```bash
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.gate_distillation \
+  --model /home/base/ai/qwen3-0.6b/model \
+  --text-file training-sample.txt \
+  --window-tokens 128 --sink-tokens 4 \
+  --output artifacts/qwen-memory-age-gates.pt
+```
+
+The first all-layer real-model smoke reduced attention-output teacher loss by
+21.35% in ten steps; see
+`results/gate-distill-qwen3-0.6b-smoke.json`. It is a pipeline validation,
+not a model-quality checkpoint. Batch padding, beam search, and
+chunked/speculative decode remain intentionally unsupported.
+
 
 ## Terminal chat with custom decode
 

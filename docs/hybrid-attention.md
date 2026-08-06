@@ -7,6 +7,14 @@ kernel. The exact window can reuse pretrained weights; the compressed-memory
 read and its gate need distillation or fine-tuning before quality claims are
 meaningful.
 
+The opt-in Transformers 5.14 cache integration now replaces full
+`DynamicCache` storage for batch-one Qwen generation. It returns full KV for
+the initial causal prefill, then retains only pinned sinks plus the bounded
+recent window. Every eviction enters the tiered state, while logical positions
+continue increasing independently of physical KV length. Chunked/speculative
+decode, beam search, padded batches, and training through this inference cache
+are rejected rather than silently producing an invalid mask or memory snapshot.
+
 ## Data path
 
 1. Pin a small prefix of attention-sink tokens.
@@ -67,6 +75,38 @@ output_h = (1 - sigmoid(gate_h)) * exact_h
 The gate starts toward the exact path and must be trained or distilled. An
 arbitrary inference-time gate is only an ablation.
 
+## Gate distillation
+
+`kernelcubed-distill-gates` runs the unmodified full-softmax model as teacher
+and captures each selected layer's post-RoPE Q/K/V. For target positions beyond
+the exact window it constructs the same sink, recent, and compressed partitions
+used by inference, then optimizes only three FP32 values per layer/query head:
+
+```text
+memory_weight = sigmoid(memory_logit)
+bank_weight(level) = sigmoid(age_intercept + level * age_slope)
+```
+
+The level rule extrapolates to new logarithmic banks when inference histories
+are longer than the distillation samples. Checkpoints load directly as the
+`gates` argument to `enable_hybrid_attention`.
+
+```bash
+kernelcubed-distill-gates \
+  --model /path/to/qwen/model \
+  --text-file training-sample.txt \
+  --window-tokens 2048 --sink-tokens 4 \
+  --output artifacts/qwen-memory-age-gates.pt
+```
+
+The recorded 128-token, all-layer Qwen3-0.6B GPU smoke used a 32-token window,
+two target positions per layer, and ten optimizer steps. Attention-output
+teacher loss decreased monotonically from 0.19586 to 0.15404 (21.35%). This
+validates capture, gradients, checkpointing, and gate consumption only; one
+synthetic prompt is not enough to establish perplexity, retrieval, or
+conversation quality. The complete record is
+`results/gate-distill-qwen3-0.6b-smoke.json`.
+
 ## Acceptance gates
 
 Each CUDA operation must match the PyTorch reference for the same hybrid
@@ -90,5 +130,7 @@ compared cases.
 4. In progress: memory read and gating share one kernel; exact attention is a
    separate launch.
 5. Pending: profile SASS and patch only demonstrated instruction-level stalls.
-6. In progress: tiered reference banks are implemented; CUDA banks and trained
-   gates remain.
+6. Done: tiered banks replace evicted Transformers KV and a teacher-trace
+   harness distills memory/age gates.
+7. Pending: fuse the tiered CUDA read and validate distilled gates on held-out
+   perplexity, retrieval, dialogue, and SWE-bench evaluations.
