@@ -478,3 +478,193 @@ class HybridLayerCache:
             memory_gate_logits,
             scale=scale,
         )
+
+def tiered_bank_capacity(
+    history_tokens: int,
+    *,
+    base_chunk_tokens: int = 128,
+    banks_per_level: int = 2,
+) -> int:
+    """Conservative bank reservation for a logarithmic memory hierarchy."""
+    if history_tokens < 0:
+        raise ValueError("history_tokens must be non-negative")
+    if base_chunk_tokens < 1 or banks_per_level < 1:
+        raise ValueError("chunk size and banks per level must be positive")
+    chunks = max(1, math.ceil(history_tokens / base_chunk_tokens))
+    levels = math.ceil(math.log2(chunks)) + 1
+    return 1 + banks_per_level * levels
+
+
+@dataclass(frozen=True)
+class MemoryBank:
+    state: LinearMemoryState
+    level: int
+    start_token: int
+    end_token: int
+
+    @property
+    def token_count(self) -> int:
+        return self.end_token - self.start_token
+
+
+@dataclass(frozen=True)
+class TieredMemoryRead:
+    output: torch.Tensor
+    bank_denominators: torch.Tensor
+    bank_weights: torch.Tensor
+    banks: tuple[MemoryBank, ...]
+
+
+class TieredLinearMemory:
+    """Log-structured recurrent memory with independently gated age banks."""
+
+    def __init__(
+        self,
+        num_kv_heads: int,
+        head_dim: int,
+        *,
+        base_chunk_tokens: int = 128,
+        banks_per_level: int = 2,
+        device: torch.device | str | None = None,
+    ) -> None:
+        if base_chunk_tokens < 1 or banks_per_level < 1:
+            raise ValueError("chunk size and banks per level must be positive")
+        self.num_kv_heads = num_kv_heads
+        self.head_dim = head_dim
+        self.base_chunk_tokens = base_chunk_tokens
+        self.banks_per_level = banks_per_level
+        self.device = torch.device(device or "cpu")
+        self._levels: list[list[MemoryBank]] = []
+        self._pending = LinearMemoryState.empty(
+            num_kv_heads,
+            head_dim,
+            device=self.device,
+        )
+        self._pending_start = 0
+        self.total_tokens = 0
+
+    @property
+    def num_banks(self) -> int:
+        return sum(len(level) for level in self._levels) + (
+            1 if self._pending.token_count else 0
+        )
+
+    def _add_bank(self, bank: MemoryBank) -> None:
+        while len(self._levels) <= bank.level:
+            self._levels.append([])
+        level = self._levels[bank.level]
+        level.append(bank)
+        if len(level) <= self.banks_per_level:
+            return
+        first = level.pop(0)
+        second = level.pop(0)
+        promoted = MemoryBank(
+            state=first.state.merge(second.state),
+            level=bank.level + 1,
+            start_token=first.start_token,
+            end_token=second.end_token,
+        )
+        self._add_bank(promoted)
+
+    def append(self, key: torch.Tensor, value: torch.Tensor) -> None:
+        _validate_kv_chunk(key, value, self.num_kv_heads, self.head_dim)
+        if key.device != self.device:
+            raise ValueError("K/V and tiered memory must share one device")
+        cursor = 0
+        while cursor < key.shape[0]:
+            room = self.base_chunk_tokens - self._pending.token_count
+            take = min(room, key.shape[0] - cursor)
+            self._pending = self._pending.update(
+                key[cursor : cursor + take],
+                value[cursor : cursor + take],
+            )
+            cursor += take
+            self.total_tokens += take
+            if self._pending.token_count == self.base_chunk_tokens:
+                self._add_bank(
+                    MemoryBank(
+                        state=self._pending,
+                        level=0,
+                        start_token=self._pending_start,
+                        end_token=self.total_tokens,
+                    )
+                )
+                self._pending = LinearMemoryState.empty(
+                    self.num_kv_heads,
+                    self.head_dim,
+                    device=self.device,
+                )
+                self._pending_start = self.total_tokens
+
+    def banks(self) -> tuple[MemoryBank, ...]:
+        banks = [bank for level in self._levels for bank in level]
+        if self._pending.token_count:
+            banks.append(
+                MemoryBank(
+                    state=self._pending,
+                    level=0,
+                    start_token=self._pending_start,
+                    end_token=self.total_tokens,
+                )
+            )
+        return tuple(sorted(banks, key=lambda bank: bank.start_token))
+
+    def merged_state(self) -> LinearMemoryState:
+        merged = LinearMemoryState.empty(
+            self.num_kv_heads,
+            self.head_dim,
+            device=self.device,
+        )
+        for bank in self.banks():
+            merged = merged.merge(bank.state)
+        return merged
+
+
+def read_tiered_linear_memory(
+    query: torch.Tensor,
+    memory: TieredLinearMemory,
+    bank_gate_logits: torch.Tensor | None = None,
+    *,
+    epsilon: float = 1e-6,
+) -> TieredMemoryRead:
+    """Read all age banks; optional gates can be learned per bank and head."""
+    banks = memory.banks()
+    if not banks:
+        zeros = torch.zeros_like(query)
+        empty = torch.empty(0, query.shape[1], device=query.device)
+        return TieredMemoryRead(zeros, empty, empty, banks)
+    if query.ndim != 3 or query.shape[0] != 1:
+        raise ValueError("query must have shape [1, query_heads, head_dim]")
+    if query.shape[1] % memory.num_kv_heads:
+        raise ValueError("query_heads must be divisible by memory KV heads")
+    if query.shape[2] != memory.head_dim or query.device != memory.device:
+        raise ValueError("query must match tiered memory geometry and device")
+
+    query_features = positive_feature(query[0])
+    group_size = query.shape[1] // memory.num_kv_heads
+    kv_indices = torch.arange(query.shape[1], device=query.device) // group_size
+    numerators: list[torch.Tensor] = []
+    denominators: list[torch.Tensor] = []
+    for bank in banks:
+        matrices = bank.state.matrix.index_select(0, kv_indices)
+        normalizers = bank.state.normalizer.index_select(0, kv_indices)
+        numerators.append(torch.einsum("hf,hfd->hd", query_features, matrices))
+        denominators.append(
+            torch.einsum("hf,hf->h", query_features, normalizers)
+        )
+    numerator_stack = torch.stack(numerators)
+    denominator_stack = torch.stack(denominators)
+    if bank_gate_logits is None:
+        weights = torch.ones_like(denominator_stack)
+    else:
+        logits = bank_gate_logits.to(device=query.device, dtype=torch.float32)
+        if logits.ndim == 1 and logits.shape[0] == len(banks):
+            logits = logits[:, None].expand_as(denominator_stack)
+        if logits.shape != denominator_stack.shape:
+            raise ValueError("bank gates must have shape [banks] or [banks, heads]")
+        weights = torch.sigmoid(logits)
+    weighted_denominators = denominator_stack * weights
+    numerator = (numerator_stack * weights.unsqueeze(-1)).sum(dim=0)
+    denominator = weighted_denominators.sum(dim=0).clamp_min(epsilon)
+    output = (numerator / denominator.unsqueeze(-1)).unsqueeze(0).to(query.dtype)
+    return TieredMemoryRead(output, denominator_stack, weights, banks)

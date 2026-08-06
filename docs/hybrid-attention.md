@@ -49,11 +49,13 @@ memory(q) = phi(q) M / (phi(q) z + epsilon)
 their KV-head state. This transparent feature map is a useful CUDA target but
 does not approximate Qwen softmax closely enough to enable without evaluation.
 
-A later tiered state will keep a binary hierarchy of contiguous history
-segments. Each level covers twice as many source tokens and holds a bounded
-number of `(M, z, token_count)` banks. Equal-size adjacent banks merge by
-addition. This uses `O(log(history_length))` banks and preserves age boundaries
-for independently gated reads.
+The reference tiered state keeps a binary hierarchy of contiguous history
+segments. Each level covers twice as many source tokens and holds up to two
+`(M, z, token_count)` banks. Equal-size adjacent banks merge by addition. This
+uses `O(log(history_length))` banks and preserves age boundaries for
+independently gated reads. With 128-token base chunks, the 40,960-token model
+limit reserves at most 21 banks. The CUDA path currently executes one merged
+bank while the tiered CUDA read is developed.
 
 For query head `h`:
 
@@ -82,9 +84,11 @@ compared cases.
 
 ## CUDA milestones
 
-1. Reference state update/read and adaptive window policy.
-2. Fused FP32 update for evicted BF16/FP16 K/V.
-3. CUDA memory read for two Q heads per KV head.
-4. Fuse exact-window attention and memory mixing.
-5. Profile SASS and patch only demonstrated instruction-level stalls.
-6. Add tiered banks and trained gates after the one-bank quality baseline.
+1. Done: reference state update/read and adaptive window policy.
+2. Done: fused FP32 update for evicted BF16/FP16 K/V.
+3. Done: CUDA memory read for two Q heads per KV head.
+4. In progress: memory read and gating share one kernel; exact attention is a
+   separate launch.
+5. Pending: profile SASS and patch only demonstrated instruction-level stalls.
+6. In progress: tiered reference banks are implemented; CUDA banks and trained
+   gates remain.

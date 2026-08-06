@@ -1,0 +1,155 @@
+{
+  "model": {
+    "model_type": "qwen3",
+    "num_hidden_layers": 28,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "max_position_embeddings": 40960
+  },
+  "environment": {
+    "python": "3.12.3",
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "torch": "2.11.0+cu130",
+    "device": "cuda",
+    "dtype": "bfloat16",
+    "packages": {
+      "flash-attn": null,
+      "flashinfer-python": "0.6.14",
+      "flashinfer-jit-cache": "0.6.14+cu130"
+    },
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "compute_capability": [
+      8,
+      9
+    ],
+    "cuda_runtime": "13.0",
+    "cuda_home": "/home/base/KernelCubed/.toolchains/cuda130/nvidia/cu13"
+  },
+  "window_tokens": 2048,
+  "warmup": 100,
+  "repeats": 300,
+  "results": [
+    {
+      "history_tokens": 32768,
+      "exact_window_tokens": 2048,
+      "compressed_tokens": 30720,
+      "full_attention": {
+        "median_ms": 0.5734400153160095,
+        "p20_ms": 0.5662720203399658,
+        "p80_ms": 0.6012927889823914
+      },
+      "window_attention": {
+        "median_ms": 0.10342399775981903,
+        "p20_ms": 0.10239999741315842,
+        "p80_ms": 0.10751999914646149
+      },
+      "memory_read": {
+        "median_ms": 0.008191999979317188,
+        "p20_ms": 0.008191999979317188,
+        "p80_ms": 0.009216000325977802
+      },
+      "eviction_update": {
+        "median_ms": 0.01945599913597107,
+        "p20_ms": 0.018432000651955605,
+        "p80_ms": 0.02969600073993206
+      },
+      "hybrid_decode": {
+        "median_ms": 0.09164800122380257,
+        "p20_ms": 0.0655359998345375,
+        "p80_ms": 0.10956799983978271
+      },
+      "hybrid_step": {
+        "median_ms": 0.11059200018644333,
+        "p20_ms": 0.08191999793052673,
+        "p80_ms": 0.12718079984188083
+      },
+      "decode_speedup": 6.256983323789906,
+      "step_speedup": 5.185185314934772,
+      "full_kv_mib": 3584.0,
+      "hybrid_kv_and_state_mib": 238.109375,
+      "memory_reduction": 15.05190629306385
+    },
+    {
+      "history_tokens": 8192,
+      "exact_window_tokens": 2048,
+      "compressed_tokens": 6144,
+      "full_attention": {
+        "median_ms": 0.14790400117635727,
+        "p20_ms": 0.10444799810647964,
+        "p80_ms": 0.16998399794101715
+      },
+      "window_attention": {
+        "median_ms": 0.06348799914121628,
+        "p20_ms": 0.062463998794555664,
+        "p80_ms": 0.10956799983978271
+      },
+      "memory_read": {
+        "median_ms": 0.008191999979317188,
+        "p20_ms": 0.008044799976050857,
+        "p80_ms": 0.0708480015397072
+      },
+      "eviction_update": {
+        "median_ms": 0.053727999329566956,
+        "p20_ms": 0.01945599913597107,
+        "p80_ms": 0.08396799862384796
+      },
+      "hybrid_decode": {
+        "median_ms": 0.12134400010108948,
+        "p20_ms": 0.07336960136890412,
+        "p80_ms": 0.14643199741840363
+      },
+      "hybrid_step": {
+        "median_ms": 0.14899200201034546,
+        "p20_ms": 0.1005823999643326,
+        "p80_ms": 0.20271999537944793
+      },
+      "decode_speedup": 1.218881865219056,
+      "step_speedup": 0.9926975890027128,
+      "full_kv_mib": 896.0,
+      "hybrid_kv_and_state_mib": 238.109375,
+      "memory_reduction": 3.7629765732659624
+    },
+    {
+      "history_tokens": 2048,
+      "exact_window_tokens": 2048,
+      "compressed_tokens": 0,
+      "full_attention": {
+        "median_ms": 0.11366400122642517,
+        "p20_ms": 0.066355200111866,
+        "p80_ms": 0.1372160017490387
+      },
+      "window_attention": {
+        "median_ms": 0.09318400174379349,
+        "p20_ms": 0.060416001826524734,
+        "p80_ms": 0.13306879997253418
+      },
+      "memory_read": {
+        "median_ms": 0.043007999658584595,
+        "p20_ms": 0.006144000217318535,
+        "p80_ms": 0.09748480319976809
+      },
+      "eviction_update": {
+        "median_ms": 0.07577600330114365,
+        "p20_ms": 0.055296000093221664,
+        "p80_ms": 0.09953279644250872
+      },
+      "hybrid_decode": {
+        "median_ms": 0.12390399724245071,
+        "p20_ms": 0.10751999914646149,
+        "p80_ms": 0.14745600521564484
+      },
+      "hybrid_step": {
+        "median_ms": 0.1669119969010353,
+        "p20_ms": 0.13414399325847626,
+        "p80_ms": 0.2190335988998413
+      },
+      "decode_speedup": 0.9173554022152465,
+      "step_speedup": 0.6809816150831765,
+      "full_kv_mib": 224.0,
+      "hybrid_kv_and_state_mib": 238.109375,
+      "memory_reduction": 0.9407441433164906
+    }
+  ],
+  "note": "Latency uses representative state values; architecture quality requires a trained gate and separate model evaluation."
+}

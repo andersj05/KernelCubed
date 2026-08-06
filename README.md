@@ -162,6 +162,38 @@ incremental allocation per invocation at every tested length, compared with
 workspace itself occupies about 0.51 MiB per CUDA stream and can be released
 with `clear_decode_workspaces()`.
 
+## Hybrid window and compressed-memory prototype
+
+The opt-in hybrid path keeps an exact recent window and updates an FP32 linear
+memory state when tokens are evicted. Its CUDA implementation provides an
+in-place BF16/FP16 eviction update plus a fused memory read and per-head gate.
+The PyTorch reference also implements logarithmically expanding age banks; the
+CUDA benchmark currently reads one merged bank.
+
+Run the isolated per-layer benchmark with:
+
+```bash
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.hybrid_benchmark \
+  --history-lengths 32768,8192,2048 \
+  --window-tokens 2048 --warmup 100 --repeats 300 \
+  --output results/hybrid-window-2048-rtx4070.json
+```
+
+The recorded RTX 4070 Laptop BF16 checkpoint measured:
+
+| History | Full attention | Complete hybrid step | Speedup | Memory reduction |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 0.1137 ms | 0.1669 ms | 0.68x | 0.94x |
+| 8,192 | 0.1479 ms | 0.1490 ms | 0.99x | 3.76x |
+| 32,768 | 0.5734 ms | 0.1106 ms | 5.19x | 15.05x |
+
+The complete hybrid step includes one eviction update, exact attention over
+2,048 tokens, compressed-memory read, and gated mixing. This establishes a
+kernel and memory-scaling baseline only. The 0.5 gate and representative state
+values are not a model-quality result; Qwen integration must keep this path
+disabled until gates are distilled and perplexity/retrieval regressions pass.
+
+
 ## Terminal chat with custom decode
 
 The terminal runner keeps Qwen3-0.6B loaded between turns. Transformers SDPA

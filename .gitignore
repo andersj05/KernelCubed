@@ -13,5 +13,6 @@ results/*.json
 !results/decode-prototype-rtx4070-cu130.json
 !results/decode-gqa2-rtx4070-cu130.json
 !results/decode-workspace-rtx4070-cu130.json
+!results/hybrid-window-2048-rtx4070.json
 benchmarks/swebench-mini/tasks.jsonl
 results/swebench-mini/

@@ -7,12 +7,15 @@ from kernelcubed.hybrid_attention import (
     HybridLayerCache,
     LinearMemoryState,
     ModelGeometry,
+    TieredLinearMemory,
     WindowPolicy,
     allocate_window,
     exact_window_decode,
     hybrid_decode_reference,
     linear_memory_read,
     positive_feature,
+    read_tiered_linear_memory,
+    tiered_bank_capacity,
 )
 
 
@@ -136,6 +139,46 @@ class HybridReferenceTests(unittest.TestCase):
         self.assertEqual(cache.exact_tokens, 4)
         self.assertEqual(cache.compressed_tokens, 2)
         self.assertEqual(cache.total_tokens, 6)
+
+class TieredMemoryTests(unittest.TestCase):
+    def test_bank_capacity_grows_logarithmically(self) -> None:
+        self.assertEqual(tiered_bank_capacity(0), 3)
+        self.assertEqual(tiered_bank_capacity(40960), 21)
+
+    def test_hierarchy_covers_history_without_overlap(self) -> None:
+        memory = TieredLinearMemory(2, 4, base_chunk_tokens=2)
+        key = torch.randn(17, 2, 4)
+        value = torch.randn(17, 2, 4)
+        memory.append(key, value)
+        banks = memory.banks()
+        self.assertLessEqual(
+            memory.num_banks,
+            tiered_bank_capacity(17, base_chunk_tokens=2),
+        )
+        self.assertEqual(sum(bank.token_count for bank in banks), 17)
+        self.assertEqual(
+            [(bank.start_token, bank.end_token) for bank in banks],
+            [(0, 8), (8, 12), (12, 14), (14, 16), (16, 17)],
+        )
+
+    def test_merged_and_ungated_reads_match_flat_memory(self) -> None:
+        generator = torch.Generator().manual_seed(41)
+        key = torch.randn(17, 2, 4, generator=generator)
+        value = torch.randn(17, 2, 4, generator=generator)
+        query = torch.randn(1, 4, 4, generator=generator)
+        tiered = TieredLinearMemory(2, 4, base_chunk_tokens=2)
+        tiered.append(key, value)
+        flat = LinearMemoryState.empty(2, 4).update(key, value)
+        merged = tiered.merged_state()
+        torch.testing.assert_close(
+            merged.matrix, flat.matrix, atol=1e-5, rtol=1e-5
+        )
+        torch.testing.assert_close(
+            merged.normalizer, flat.normalizer, atol=1e-5, rtol=1e-5
+        )
+        expected = linear_memory_read(query, flat)
+        actual = read_tiered_linear_memory(query, tiered).output
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
 
 
 if __name__ == "__main__":
