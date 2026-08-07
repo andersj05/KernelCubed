@@ -164,11 +164,11 @@ with `clear_decode_workspaces()`.
 
 ## Hybrid window and compressed-memory prototype
 
-The opt-in hybrid path keeps an exact recent window and updates an FP32 linear
-memory state when tokens are evicted. Its CUDA implementation provides an
-in-place BF16/FP16 eviction update plus a fused memory read and per-head gate.
-The PyTorch reference also implements logarithmically expanding age banks; the
-CUDA benchmark currently reads one merged bank.
+The opt-in hybrid path keeps an exact recent window and updates FP32 linear
+memory banks when tokens are evicted. Its CUDA implementation provides
+BF16/FP16 eviction updates, a dynamically growing log-structured bank pool,
+and a two-stage split-bank read that fuses the final age/memory-gated mix.
+Unsupported geometries retain the PyTorch reference implementation.
 
 Run the isolated per-layer benchmark with:
 
@@ -188,7 +188,13 @@ The recorded RTX 4070 Laptop BF16 checkpoint measured:
 | 32,768 | 0.5734 ms | 0.1106 ms | 5.19x | 15.05x |
 
 The complete hybrid step includes one eviction update, exact attention over
-2,048 tokens, compressed-memory read, and gated mixing. This establishes a
+2,048 tokens, compressed-memory read, and gated mixing. A later native
+tiered-memory pass measured 8.28x to 36.08x faster bank reads and brought a
+512-token Qwen3-0.6B hybrid decode from 154.53 to 73.10 ms/token, versus 67.48
+ms/token for full SDPA in the adjacent control. See
+[the parallel tiered-memory report](docs/parallel-tiered-memory.md).
+
+This establishes a
 kernel and memory-scaling baseline only. The 0.5 gate and representative state
 values are not a model-quality result; Qwen integration must keep this path
 disabled until gates are distilled and perplexity/retrieval regressions pass.
@@ -320,7 +326,8 @@ If Docker reports a socket permission error, add the current user to the
 
 ## Tests
 
-The unit tests run on CPU and do not require optional GPU backends:
+The suite covers CPU fallbacks and CUDA kernels; CUDA tests skip when no GPU
+is available:
 
 ```bash
 python -m unittest discover -s tests -v
