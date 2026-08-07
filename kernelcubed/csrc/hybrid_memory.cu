@@ -9,6 +9,9 @@ namespace {
 
 constexpr int kHeadDim = 128;
 constexpr int kStateValues = kHeadDim * kHeadDim;
+constexpr int kChunkUpdateTiles = 16;
+constexpr int kChunkUpdateTileValues =
+    kStateValues / kChunkUpdateTiles;
 constexpr int kTieredPartialValues = kHeadDim + 1;
 
 __device__ __forceinline__ float positive_feature(float value) {
@@ -45,6 +48,47 @@ __global__ void update_linear_memory_kernel(
   }
 
   if (thread < kHeadDim) {
+    float delta = 0.0f;
+    for (int token = 0; token < tokens; ++token) {
+      const int base = token * token_stride + kv_head * kHeadDim;
+      delta += positive_feature(static_cast<float>(key[base + thread]));
+    }
+    normalizer[kv_head * kHeadDim + thread] += delta;
+  }
+}
+
+template <typename scalar_t>
+__global__ void update_linear_memory_tiled_kernel(
+    float* __restrict__ matrix,
+    float* __restrict__ normalizer,
+    const scalar_t* __restrict__ key,
+    const scalar_t* __restrict__ value,
+    int tokens,
+    int kv_heads) {
+  const int kv_head = blockIdx.x;
+  const int tile = blockIdx.y;
+  const int thread = threadIdx.x;
+  const int token_stride = kv_heads * kHeadDim;
+  const int tile_start = tile * kChunkUpdateTileValues;
+  const int tile_end = tile_start + kChunkUpdateTileValues;
+
+  for (
+      int index = tile_start + thread;
+      index < tile_end;
+      index += blockDim.x) {
+    const int feature = index / kHeadDim;
+    const int dimension = index % kHeadDim;
+    float delta = 0.0f;
+    for (int token = 0; token < tokens; ++token) {
+      const int base = token * token_stride + kv_head * kHeadDim;
+      const float key_feature = positive_feature(
+          static_cast<float>(key[base + feature]));
+      delta += key_feature * static_cast<float>(value[base + dimension]);
+    }
+    matrix[kv_head * kStateValues + index] += delta;
+  }
+
+  if (tile == 0 && thread < kHeadDim) {
     float delta = 0.0f;
     for (int token = 0; token < tokens; ++token) {
       const int base = token * token_stride + kv_head * kHeadDim;
@@ -213,16 +257,28 @@ void launch_update(
     const torch::Tensor& value) {
   const int tokens = static_cast<int>(key.size(0));
   const int kv_heads = static_cast<int>(key.size(1));
-  const dim3 grid(kv_heads);
   const dim3 block(256);
   cudaStream_t stream = c10::cuda::getCurrentCUDAStream();
-  update_linear_memory_kernel<scalar_t><<<grid, block, 0, stream>>>(
-      matrix.mutable_data_ptr<float>(),
-      normalizer.mutable_data_ptr<float>(),
-      key.const_data_ptr<scalar_t>(),
-      value.const_data_ptr<scalar_t>(),
-      tokens,
-      kv_heads);
+  if (tokens == 1) {
+    const dim3 grid(kv_heads);
+    update_linear_memory_kernel<scalar_t><<<grid, block, 0, stream>>>(
+        matrix.mutable_data_ptr<float>(),
+        normalizer.mutable_data_ptr<float>(),
+        key.const_data_ptr<scalar_t>(),
+        value.const_data_ptr<scalar_t>(),
+        tokens,
+        kv_heads);
+  } else {
+    const dim3 grid(kv_heads, kChunkUpdateTiles);
+    update_linear_memory_tiled_kernel<scalar_t>
+        <<<grid, block, 0, stream>>>(
+            matrix.mutable_data_ptr<float>(),
+            normalizer.mutable_data_ptr<float>(),
+            key.const_data_ptr<scalar_t>(),
+            value.const_data_ptr<scalar_t>(),
+            tokens,
+            kv_heads);
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

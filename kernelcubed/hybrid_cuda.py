@@ -44,7 +44,7 @@ def load_hybrid_extension(verbose: bool = False) -> ModuleType:
     from torch.utils.cpp_extension import load
 
     return load(
-        name="kernelcubed_hybrid_memory_v3",
+        name="kernelcubed_hybrid_memory_v6",
         sources=[
             str(SOURCE_DIRECTORY / "hybrid_memory.cpp"),
             str(SOURCE_DIRECTORY / "hybrid_memory.cu"),
