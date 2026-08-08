@@ -47,7 +47,11 @@ class HybridAttentionRuntime:
     layer_idx: int
     memory: MemoryBackend
     exact_positions: torch.Tensor
-    query_positions: torch.Tensor
+    query_start: int
+    query_length: int
+    exact_length: int
+    sink_tokens: int
+    recent_start: int
     initial_prefill: bool
     gates: GateProvider | None
     default_memory_gate_logit: float
@@ -99,9 +103,11 @@ class HybridKVCacheLayer(CacheLayerMixin):
 
         self.keys: torch.Tensor | None = None
         self.values: torch.Tensor | None = None
-        self.exact_positions: torch.Tensor | None = None
+        self._exact_positions: torch.Tensor | None = None
         self.memory: MemoryBackend | None = None
         self.cumulative_length = 0
+        self._exact_length = 0
+        self._recent_start = 0
         self.is_initialized = False
 
     @property
@@ -114,10 +120,55 @@ class HybridKVCacheLayer(CacheLayerMixin):
 
     @property
     def physical_length(self) -> int:
-        if not self.is_initialized or self.keys is None:
+        if not self.is_initialized:
             return 0
-        return self.keys.shape[-2]
+        return self._exact_length
 
+    @property
+    def exact_positions(self) -> torch.Tensor | None:
+        """Return logical sink-then-recent positions for diagnostics/tests."""
+        if self._exact_positions is None:
+            return None
+        return self._logical_tensor(self._exact_positions, token_dimension=0)
+
+    def _logical_tensor(
+        self,
+        tensor: torch.Tensor,
+        *,
+        token_dimension: int,
+    ) -> torch.Tensor:
+        if self._exact_length == 0:
+            return tensor.narrow(token_dimension, 0, 0)
+        sink_length = min(self.sink_tokens, self._exact_length)
+        recent_length = self._exact_length - sink_length
+        if recent_length == 0:
+            return tensor.narrow(token_dimension, 0, sink_length)
+        if self._recent_start == 0:
+            return tensor.narrow(token_dimension, 0, self._exact_length)
+
+        recent_begin = self.sink_tokens + self._recent_start
+        first_length = min(
+            recent_length,
+            self.exact_window_tokens - recent_begin,
+        )
+        parts = [
+            tensor.narrow(token_dimension, 0, sink_length),
+            tensor.narrow(token_dimension, recent_begin, first_length),
+        ]
+        remaining = recent_length - first_length
+        if remaining:
+            parts.append(
+                tensor.narrow(token_dimension, self.sink_tokens, remaining)
+            )
+        return torch.cat(parts, dim=token_dimension)
+
+    def logical_keys(self) -> torch.Tensor:
+        assert self.keys is not None
+        return self._logical_tensor(self.keys, token_dimension=-2)
+
+    def logical_values(self) -> torch.Tensor:
+        assert self.values is not None
+        return self._logical_tensor(self.values, token_dimension=-2)
 
     def _new_memory(self) -> MemoryBackend:
         if (
@@ -149,15 +200,17 @@ class HybridKVCacheLayer(CacheLayerMixin):
         self.dtype = key_states.dtype
         self.device = key_states.device
         self.batch_size = key_states.shape[0]
-        empty_shape = (
+        cache_shape = (
             self.batch_size,
             self.num_kv_heads,
-            0,
+            self.exact_window_tokens,
             self.head_dim,
         )
-        self.keys = torch.empty(empty_shape, dtype=self.dtype, device=self.device)
+        self.keys = torch.empty(cache_shape, dtype=self.dtype, device=self.device)
         self.values = torch.empty_like(self.keys)
-        self.exact_positions = torch.empty(0, dtype=torch.long)
+        self._exact_positions = torch.empty(
+            self.exact_window_tokens, dtype=torch.long
+        )
         self.memory = self._new_memory()
         self.is_initialized = True
 
@@ -192,7 +245,8 @@ class HybridKVCacheLayer(CacheLayerMixin):
     def _publish_runtime(
         self,
         *,
-        query_positions: torch.Tensor,
+        query_start: int,
+        query_length: int,
         returned_positions: torch.Tensor,
         initial_prefill: bool,
     ) -> None:
@@ -208,7 +262,13 @@ class HybridKVCacheLayer(CacheLayerMixin):
                 layer_idx=self.layer_idx,
                 memory=self.memory,
                 exact_positions=returned_positions,
-                query_positions=query_positions,
+                query_start=query_start,
+                query_length=query_length,
+                exact_length=int(returned_positions.numel()),
+                sink_tokens=0 if initial_prefill else min(
+                    self.sink_tokens, self._exact_length
+                ),
+                recent_start=0 if initial_prefill else self._recent_start,
                 initial_prefill=initial_prefill,
                 gates=self.gates,
                 default_memory_gate_logit=self.default_memory_gate_logit,
@@ -220,49 +280,33 @@ class HybridKVCacheLayer(CacheLayerMixin):
         self,
         key_states: torch.Tensor,
         value_states: torch.Tensor,
-        query_positions: torch.Tensor,
+        query_position: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Evict and compact a full exact window with one K/V concat each."""
+        """Evict and overwrite one recent-token ring slot in place."""
         assert self.keys is not None
         assert self.values is not None
-        assert self.exact_positions is not None
+        assert self._exact_positions is not None
         assert self.memory is not None
 
-        recent_start = self.sink_tokens
+        physical_slot = self.sink_tokens + self._recent_start
         evicted_key = self.keys[
-            0, :, recent_start : recent_start + 1, :
-        ].transpose(0, 1).contiguous()
+            0, :, physical_slot : physical_slot + 1, :
+        ].transpose(0, 1)
         evicted_value = self.values[
-            0, :, recent_start : recent_start + 1, :
-        ].transpose(0, 1).contiguous()
+            0, :, physical_slot : physical_slot + 1, :
+        ].transpose(0, 1)
         self.memory.append(evicted_key, evicted_value)
-        self.keys = torch.cat(
-            (
-                self.keys[:, :, :recent_start, :],
-                self.keys[:, :, recent_start + 1 :, :],
-                key_states,
-            ),
-            dim=-2,
+        self.keys[:, :, physical_slot : physical_slot + 1, :].copy_(key_states)
+        self.values[:, :, physical_slot : physical_slot + 1, :].copy_(
+            value_states
         )
-        self.values = torch.cat(
-            (
-                self.values[:, :, :recent_start, :],
-                self.values[:, :, recent_start + 1 :, :],
-                value_states,
-            ),
-            dim=-2,
-        )
-        self.exact_positions = torch.cat(
-            (
-                self.exact_positions[:recent_start],
-                self.exact_positions[recent_start + 1 :],
-                query_positions,
-            )
-        )
+        self._exact_positions[physical_slot] = query_position
+        self._recent_start = (self._recent_start + 1) % self.recent_capacity
         self.cumulative_length += 1
         self._publish_runtime(
-            query_positions=query_positions,
-            returned_positions=self.exact_positions,
+            query_start=query_position,
+            query_length=1,
+            returned_positions=self._exact_positions,
             initial_prefill=False,
         )
         return self.keys, self.values
@@ -288,67 +332,95 @@ class HybridKVCacheLayer(CacheLayerMixin):
 
         assert self.keys is not None
         assert self.values is not None
-        assert self.exact_positions is not None
+        assert self._exact_positions is not None
         assert self.memory is not None
 
         previous_length = self.cumulative_length
-        query_positions = torch.arange(
-            previous_length,
-            previous_length + query_length,
-            dtype=torch.long,
-        )
         initial_prefill = previous_length == 0 and query_length > 1
         if query_length == 1 and self.physical_length == self.exact_window_tokens:
             return self._update_full_window_decode(
                 key_states,
                 value_states,
-                query_positions,
+                previous_length,
             )
 
-        sink_length = min(self.sink_tokens, self.physical_length)
-        sink_key = self.keys[:, :, :sink_length, :]
-        sink_value = self.values[:, :, :sink_length, :]
-        sink_positions = self.exact_positions[:sink_length]
-        recent_key = self.keys[:, :, sink_length:, :]
-        recent_value = self.values[:, :, sink_length:, :]
-        recent_positions = self.exact_positions[sink_length:]
+        if previous_length == 0:
+            query_positions = torch.arange(query_length, dtype=torch.long)
+            sink_length = min(self.sink_tokens, query_length)
+            recent_length = min(
+                self.recent_capacity,
+                query_length - sink_length,
+            )
+            recent_source_start = query_length - recent_length
+            if recent_source_start > sink_length:
+                evicted_key = key_states[
+                    0, :, sink_length:recent_source_start, :
+                ].transpose(0, 1)
+                evicted_value = value_states[
+                    0, :, sink_length:recent_source_start, :
+                ].transpose(0, 1)
+                self.memory.append(evicted_key, evicted_value)
 
-        cursor = 0
-        sink_room = self.sink_tokens - sink_length
-        if sink_room:
-            take = min(sink_room, query_length)
-            sink_key = torch.cat((sink_key, key_states[:, :, :take, :]), dim=-2)
-            sink_value = torch.cat((sink_value, value_states[:, :, :take, :]), dim=-2)
-            sink_positions = torch.cat((sink_positions, query_positions[:take]))
-            cursor = take
+            if sink_length:
+                self.keys[:, :, :sink_length, :].copy_(
+                    key_states[:, :, :sink_length, :]
+                )
+                self.values[:, :, :sink_length, :].copy_(
+                    value_states[:, :, :sink_length, :]
+                )
+                self._exact_positions[:sink_length].copy_(
+                    query_positions[:sink_length]
+                )
+            if recent_length:
+                recent_destination = slice(
+                    self.sink_tokens,
+                    self.sink_tokens + recent_length,
+                )
+                self.keys[:, :, recent_destination, :].copy_(
+                    key_states[:, :, recent_source_start:, :]
+                )
+                self.values[:, :, recent_destination, :].copy_(
+                    value_states[:, :, recent_source_start:, :]
+                )
+                self._exact_positions[recent_destination].copy_(
+                    query_positions[recent_source_start:]
+                )
+            self._exact_length = sink_length + recent_length
+            self._recent_start = 0
+            self.cumulative_length = query_length
 
-        if cursor < query_length:
-            recent_key = torch.cat((recent_key, key_states[:, :, cursor:, :]), dim=-2)
-            recent_value = torch.cat((recent_value, value_states[:, :, cursor:, :]), dim=-2)
-            recent_positions = torch.cat((recent_positions, query_positions[cursor:]))
-
-        overflow = max(0, recent_key.shape[-2] - self.recent_capacity)
-        if overflow:
-            evicted_key = recent_key[0, :, :overflow, :].transpose(0, 1).contiguous()
-            evicted_value = recent_value[0, :, :overflow, :].transpose(0, 1).contiguous()
-            self.memory.append(evicted_key, evicted_value)
-            recent_key = recent_key[:, :, overflow:, :]
-            recent_value = recent_value[:, :, overflow:, :]
-            recent_positions = recent_positions[overflow:]
-
-        self.keys = torch.cat((sink_key, recent_key), dim=-2)
-        self.values = torch.cat((sink_value, recent_value), dim=-2)
-        self.exact_positions = torch.cat((sink_positions, recent_positions))
-        self.cumulative_length += query_length
-
-        if initial_prefill:
-            returned_key, returned_value = key_states, value_states
-            returned_positions = query_positions
+            if initial_prefill:
+                returned_key, returned_value = key_states, value_states
+                returned_positions = query_positions
+            else:
+                returned_key = self.keys[:, :, : self._exact_length, :]
+                returned_value = self.values[:, :, : self._exact_length, :]
+                returned_positions = self._exact_positions[
+                    : self._exact_length
+                ]
         else:
-            returned_key, returned_value = self.keys, self.values
-            returned_positions = self.exact_positions
+            sink_length = min(self.sink_tokens, self._exact_length)
+            if sink_length < self.sink_tokens:
+                physical_slot = sink_length
+            else:
+                recent_length = self._exact_length - sink_length
+                physical_slot = self.sink_tokens + recent_length
+            self.keys[:, :, physical_slot : physical_slot + 1, :].copy_(
+                key_states
+            )
+            self.values[:, :, physical_slot : physical_slot + 1, :].copy_(
+                value_states
+            )
+            self._exact_positions[physical_slot] = previous_length
+            self._exact_length += 1
+            self.cumulative_length += 1
+            returned_key = self.keys[:, :, : self._exact_length, :]
+            returned_value = self.values[:, :, : self._exact_length, :]
+            returned_positions = self._exact_positions[: self._exact_length]
+
         self._publish_runtime(
-            query_positions=query_positions,
+            query_start=previous_length,
+            query_length=query_length,
             returned_positions=returned_positions,
             initial_prefill=initial_prefill,
         )
@@ -375,13 +447,13 @@ class HybridKVCacheLayer(CacheLayerMixin):
             delattr(module, HYBRID_RUNTIME_ATTRIBUTE)
         if not self.is_initialized:
             self.cumulative_length = 0
+            self._exact_length = 0
+            self._recent_start = 0
             return
-        empty_shape = (self.batch_size, self.num_kv_heads, 0, self.head_dim)
-        self.keys = torch.empty(empty_shape, dtype=self.dtype, device=self.device)
-        self.values = torch.empty_like(self.keys)
-        self.exact_positions = torch.empty(0, dtype=torch.long)
         self.memory = self._new_memory()
         self.cumulative_length = 0
+        self._exact_length = 0
+        self._recent_start = 0
 
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:
         if beam_idx.numel() != 1 or int(beam_idx.item()) != 0:
@@ -395,10 +467,9 @@ class HybridKVCacheLayer(CacheLayerMixin):
         if self.memory_token_count:
             raise ValueError("cannot crop after tokens have been compressed into recurrent memory")
         assert self.keys is not None and self.values is not None
-        assert self.exact_positions is not None
-        self.keys = self.keys[:, :, :max_length, :]
-        self.values = self.values[:, :, :max_length, :]
-        self.exact_positions = self.exact_positions[:max_length]
+        assert self._exact_positions is not None
+        self._exact_length = max_length
+        self._recent_start = 0
         self.cumulative_length = max_length
 
     def batch_repeat_interleave(self, repeats: int) -> None:

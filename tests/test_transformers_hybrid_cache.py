@@ -105,6 +105,39 @@ class HybridKVCacheLayerTests(unittest.TestCase):
         self.assertEqual(self.layer.memory_token_count, 36)
         self.assertLessEqual(self.layer.memory.num_banks, 7)
 
+    def test_full_decode_reuses_ring_storage_and_preserves_logical_order(
+        self,
+    ) -> None:
+        tokens = torch.arange(12, dtype=torch.float32).reshape(1, 1, 6, 2)
+        self.layer.update(tokens, tokens + 100)
+        key_pointer = self.layer.keys.data_ptr()
+        value_pointer = self.layer.values.data_ptr()
+
+        for position in (6, 7):
+            state = torch.tensor(
+                [[[[position * 2.0, position * 2.0 + 1.0]]]]
+            )
+            returned_key, _ = self.layer.update(state, state + 100)
+            self.assertEqual(returned_key.data_ptr(), key_pointer)
+
+        self.assertEqual(self.layer.keys.data_ptr(), key_pointer)
+        self.assertEqual(self.layer.values.data_ptr(), value_pointer)
+        torch.testing.assert_close(
+            self.layer.exact_positions,
+            torch.tensor([0, 5, 6, 7]),
+        )
+        expected = torch.tensor(
+            [
+                [0.0, 1.0],
+                [10.0, 11.0],
+                [12.0, 13.0],
+                [14.0, 15.0],
+            ]
+        )
+        torch.testing.assert_close(
+            self.layer.logical_keys()[0, 0],
+            expected,
+        )
     def test_chunked_decode_fails_instead_of_using_an_invalid_memory_snapshot(self) -> None:
         self.layer.update(torch.zeros(1, 1, 2, 2), torch.zeros(1, 1, 2, 2))
         with self.assertRaisesRegex(NotImplementedError, "single-token"):

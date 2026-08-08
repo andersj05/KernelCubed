@@ -8,7 +8,7 @@ from typing import Any
 import torch
 
 from .cuda_tiered_memory import CudaTieredLinearMemory
-from .decode_attention import decode_attention
+from .decode_attention import decode_attention_ring
 from .hybrid_attention import exact_window_decode, read_tiered_linear_memory
 from .hybrid_cuda import mix_tiered_linear_memory_cuda
 from .transformers_hybrid_cache import (
@@ -78,12 +78,13 @@ def _exact_decode(
     query: torch.Tensor,
     key: torch.Tensor,
     value: torch.Tensor,
+    runtime: HybridAttentionRuntime,
     *,
     scaling: float | None,
 ) -> torch.Tensor:
     query_nhd = query[0].transpose(0, 1).contiguous()
-    key_nhd = key[0].transpose(0, 1).contiguous()
-    value_nhd = value[0].transpose(0, 1).contiguous()
+    key_nhd = key[0].transpose(0, 1)
+    value_nhd = value[0].transpose(0, 1)
     cuda_eligible = (
         query_nhd.is_cuda
         and query_nhd.dtype in (torch.float16, torch.bfloat16)
@@ -92,12 +93,37 @@ def _exact_decode(
         and query_nhd.shape[2] == key_nhd.shape[2] == 128
     )
     if cuda_eligible:
-        return decode_attention(
+        return decode_attention_ring(
             query_nhd,
             key_nhd,
             value_nhd,
+            sequence_length=runtime.exact_length,
+            sink_tokens=runtime.sink_tokens,
+            recent_start=runtime.recent_start,
             scale=scaling,
         )
+
+    recent_length = runtime.exact_length - runtime.sink_tokens
+    if runtime.recent_start and recent_length:
+        recent_capacity = key_nhd.shape[0] - runtime.sink_tokens
+        recent_indices = (
+            torch.arange(recent_length, device=key.device)
+            + runtime.recent_start
+        ) % recent_capacity + runtime.sink_tokens
+        if runtime.sink_tokens:
+            indices = torch.cat(
+                (
+                    torch.arange(runtime.sink_tokens, device=key.device),
+                    recent_indices,
+                )
+            )
+        else:
+            indices = recent_indices
+        key_nhd = key_nhd.index_select(0, indices)
+        value_nhd = value_nhd.index_select(0, indices)
+    else:
+        key_nhd = key_nhd[: runtime.exact_length]
+        value_nhd = value_nhd[: runtime.exact_length]
     return exact_window_decode(
         query_nhd,
         key_nhd,
@@ -213,16 +239,16 @@ def hybrid_attention_forward(
         )
     if module.training or dropout:
         raise RuntimeError("hybrid cache decode is inference-only")
-    if runtime.exact_positions.numel() != key.shape[-2]:
+    if runtime.exact_length != key.shape[-2]:
         raise RuntimeError("cache position metadata does not match physical KV")
     if (
         runtime.exact_positions.numel()
-        and runtime.exact_positions[-1].item()
-        > runtime.query_positions[-1].item()
+        and runtime.exact_positions.max().item()
+        > runtime.query_start + runtime.query_length - 1
     ):
         raise RuntimeError("hybrid exact cache contains a future token")
 
-    exact = _exact_decode(query, key, value, scaling=scaling)
+    exact = _exact_decode(query, key, value, runtime, scaling=scaling)
     if runtime.memory.total_tokens == 0:
         _exact_decode_calls += 1
         return exact.unsqueeze(0), None
