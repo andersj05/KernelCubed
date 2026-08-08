@@ -100,6 +100,7 @@ def _exact_decode(
             sequence_length=runtime.exact_length,
             sink_tokens=runtime.sink_tokens,
             recent_start=runtime.recent_start,
+            workspace=runtime.decode_workspace,
             scale=scaling,
         )
 

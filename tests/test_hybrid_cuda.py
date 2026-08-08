@@ -143,6 +143,70 @@ class HybridCudaTests(unittest.TestCase):
             actual.normalizer, expected.normalizer, atol=2e-3, rtol=2e-3
         )
 
+    def test_update_custom_op_is_fullgraph_compileable(self) -> None:
+        generator = torch.Generator(device="cuda").manual_seed(823)
+        key = torch.randn(
+            1,
+            8,
+            128,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        value = torch.randn(
+            key.shape,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        expected = LinearMemoryState.empty(
+            8,
+            128,
+            device="cuda",
+        ).update(key, value)
+        matrix = torch.zeros(
+            8,
+            128,
+            128,
+            device="cuda",
+            dtype=torch.float32,
+        )
+        normalizer = torch.zeros(
+            8,
+            128,
+            device="cuda",
+            dtype=torch.float32,
+        )
+
+        def run(
+            matrix_arg: torch.Tensor,
+            normalizer_arg: torch.Tensor,
+            key_arg: torch.Tensor,
+            value_arg: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            state = LinearMemoryState(matrix_arg, normalizer_arg, 0)
+            update_linear_memory_cuda(state, key_arg, value_arg)
+            return matrix_arg, normalizer_arg
+
+        compiled = torch.compile(
+            run,
+            backend="eager",
+            fullgraph=True,
+        )
+        actual_matrix, actual_normalizer = compiled(
+            matrix,
+            normalizer,
+            key,
+            value,
+        )
+        torch.testing.assert_close(
+            actual_matrix, expected.matrix, atol=2e-3, rtol=2e-3
+        )
+        torch.testing.assert_close(
+            actual_normalizer, expected.normalizer, atol=2e-3, rtol=2e-3
+        )
+
+
     def test_cuda_tiered_pool_grows_and_preserves_bank_semantics(self) -> None:
         generator = torch.Generator(device="cuda").manual_seed(113)
         device = torch.device("cuda", torch.cuda.current_device())

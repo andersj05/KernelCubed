@@ -14,6 +14,12 @@ recent window. Every eviction enters the tiered state, while logical positions
 continue increasing independently of physical KV length. Chunked/speculative
 decode, beam search, padded batches, and training through this inference cache
 are rejected rather than silently producing an invalid mask or memory snapshot.
+The exact cache is now a fixed allocation with a sink prefix and circular
+recent region. Decode and recurrent-memory CUDA calls are registered custom
+operators and pass fullgraph torch.compile tests. Automatic whole-model hybrid
+compilation remains disabled because tiered-bank rotations still change Python
+metadata and active-bank shapes at chunk boundaries.
+
 
 ## Data path
 
@@ -62,8 +68,9 @@ segments. Each level covers twice as many source tokens and holds up to two
 `(M, z, token_count)` banks. Equal-size adjacent banks merge by addition. This
 uses `O(log(history_length))` banks and preserves age boundaries for
 independently gated reads. With 128-token base chunks, the 40,960-token model
-limit reserves at most 21 banks. The CUDA path currently executes one merged
-bank while the tiered CUDA read is developed.
+limit reserves at most 21 banks. Model caches preallocate that conservative
+pool. The CUDA path reads active banks in parallel and fuses age gating,
+normalization, and exact/memory mixing in its second stage.
 
 For query head `h`:
 
@@ -127,10 +134,13 @@ compared cases.
 1. Done: reference state update/read and adaptive window policy.
 2. Done: fused FP32 update for evicted BF16/FP16 K/V.
 3. Done: CUDA memory read for two Q heads per KV head.
-4. In progress: memory read and gating share one kernel; exact attention is a
-   separate launch.
-5. Pending: profile SASS and patch only demonstrated instruction-level stalls.
-6. Done: tiered banks replace evicted Transformers KV and a teacher-trace
+4. Done: parallel tiered-memory read and gating share a two-stage CUDA path.
+5. Done: fixed exact-KV ring, direct strided eviction updates, persistent
+   workspaces, and compile-visible custom operators.
+6. Pending: move tiered-bank rotation/count state out of Python before
+   advertising the full hybrid cache as automatically compileable.
+7. Pending: profile SASS and patch only demonstrated instruction-level stalls.
+8. Done: tiered banks replace evicted Transformers KV and a teacher-trace
    harness distills memory/age gates.
-7. Pending: fuse the tiered CUDA read and validate distilled gates on held-out
+9. Pending: validate distilled gates on held-out
    perplexity, retrieval, dialogue, and SWE-bench evaluations.

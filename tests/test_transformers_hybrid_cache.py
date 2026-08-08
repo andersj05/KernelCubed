@@ -463,6 +463,8 @@ class TinyQwenHybridIntegrationTests(unittest.TestCase):
             cache.allocation.compressed_state_bytes,
             geometry.compressed_state_bytes(banks=reserved_banks),
         )
+        for layer in cache.layers:
+            self.assertEqual(layer.memory_capacity, reserved_banks)
 
 
 if __name__ == "__main__":

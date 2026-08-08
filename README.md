@@ -166,9 +166,12 @@ with `clear_decode_workspaces()`.
 
 The opt-in hybrid path keeps an exact recent window and updates FP32 linear
 memory banks when tokens are evicted. Its CUDA implementation provides
-BF16/FP16 eviction updates, a dynamically growing log-structured bank pool,
-and a two-stage split-bank read that fuses the final age/memory-gated mix.
-Unsupported geometries retain the PyTorch reference implementation.
+BF16/FP16 eviction updates, a fixed-capacity exact KV ring, a preallocated
+log-structured bank pool for model caches, and a two-stage split-bank read
+that fuses the final age/memory-gated mix. Decode and memory primitives are
+registered as PyTorch custom operators with fake implementations, so native
+calls remain inside full torch.compile graphs. Unsupported geometries retain
+the PyTorch reference implementation.
 
 Run the isolated per-layer benchmark with:
 
@@ -204,6 +207,11 @@ for batch-one Qwen generation. The request-time allocator sizes the exact
 window from free VRAM and reserves the complete logarithmic bank hierarchy for
 the model's maximum context. Initial prefill remains full causal attention;
 single-token decode then reads pinned/recent KV plus compressed age banks.
+Once the window is full, eviction and insertion overwrite one circular slot;
+the K/V allocation and decode workspace retain stable addresses. The custom
+operators and fixed buffers are graph-capture-ready, but automatic whole-model
+hybrid compilation remains disabled while Python still rotates the tiered
+bank hierarchy and changes its active-bank count at chunk boundaries.
 
 Distill the per-layer/head local-memory and age-level gates from the unmodified
 full-attention teacher:
@@ -263,6 +271,16 @@ Use the same terminal program with pure PyTorch SDPA for an end-to-end control:
   --attention-backend sdpa
 ```
 
+Compile exact SDPA decode against a fixed-capacity static cache with:
+
+    /home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.chat \
+      --attention-backend sdpa --compile
+
+Compilation is a one-time startup cost for the persistent process. If the
+requested backend/device is unsupported, or warmup fails, the runner reports
+the reason and continues with eager dynamic-cache generation.
+
+
 Useful controls include `--max-context`, `--max-new-tokens`, `--dtype`,
 `--temperature`, `--top-p`, and `--thinking`. The custom path currently
 requires Qwen's head dimension 128, two query heads per KV head, batch size one,
@@ -277,6 +295,11 @@ Start the browser chat with one command:
 ./run-ui.sh
 ```
 
+The web server defaults to exact SDPA with --compile: it allocates the static
+cache at --max-context, compiles two decode steps during startup, and reports
+warming, compiled, or eager-fallback through its status API. Use --no-compile
+when startup latency matters more than steady-state speed.
+
 The server opens `http://127.0.0.1:7860` automatically, loads the same local
 Qwen checkpoint as the terminal chat, streams each response, and shows live
 output tokens per second. The completed response also reports output tokens,
@@ -287,7 +310,7 @@ All terminal-chat model controls work here too. For example, run a pure SDPA
 comparison without opening the browser automatically:
 
 ```bash
-./run-ui.sh --attention-backend sdpa --no-open
+./run-ui.sh --no-compile --no-open
 ```
 
 ## SWE-bench Mini

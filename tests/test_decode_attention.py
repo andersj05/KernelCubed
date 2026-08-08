@@ -160,6 +160,54 @@ class DecodeAttentionCudaTests(unittest.TestCase):
         )
         torch.testing.assert_close(actual, expected, atol=2e-2, rtol=2e-2)
 
+    def test_ring_custom_op_is_fullgraph_compileable(self) -> None:
+        generator = torch.Generator(device="cuda").manual_seed(191)
+        query = torch.randn(
+            1,
+            16,
+            128,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        key = torch.randn(
+            16,
+            8,
+            128,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        value = torch.randn(
+            key.shape,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        workspace = get_decode_workspace(query)
+
+        def run(
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+        ) -> torch.Tensor:
+            return decode_attention_ring(
+                q,
+                k,
+                v,
+                sequence_length=16,
+                sink_tokens=2,
+                recent_start=5,
+                workspace=workspace,
+            )
+
+        expected = run(query, key, value)
+        compiled = torch.compile(
+            run,
+            backend="eager",
+            fullgraph=True,
+        )
+        actual = compiled(query, key, value)
     def test_workspace_is_reused_on_same_stream(self) -> None:
         clear_decode_workspaces()
         query = torch.empty(

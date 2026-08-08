@@ -17,6 +17,10 @@ import torch
 from transformers.cache_utils import Cache, CacheLayerMixin
 
 from .cuda_tiered_memory import CudaTieredLinearMemory
+from .decode_attention import (
+    MAX_SPLIT_PARTITIONS,
+    SPLIT_STATE_SIZE,
+)
 from .hybrid_attention import (
     ModelGeometry,
     TieredLinearMemory,
@@ -52,6 +56,7 @@ class HybridAttentionRuntime:
     exact_length: int
     sink_tokens: int
     recent_start: int
+    decode_workspace: torch.Tensor | None
     initial_prefill: bool
     gates: GateProvider | None
     default_memory_gate_logit: float
@@ -76,6 +81,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         gates: GateProvider | None = None,
         base_chunk_tokens: int = 128,
         banks_per_level: int = 2,
+        memory_capacity: int | None = None,
         default_memory_gate_logit: float = -6.0,
     ) -> None:
         super().__init__()
@@ -87,6 +93,8 @@ class HybridKVCacheLayer(CacheLayerMixin):
             raise ValueError("KV heads and head_dim must be positive")
         if base_chunk_tokens < 1 or banks_per_level < 1:
             raise ValueError("memory chunk and bank counts must be positive")
+        if memory_capacity is not None and memory_capacity < 2:
+            raise ValueError("memory_capacity must be at least two")
 
         self.layer_idx = layer_idx
         self.exact_window_tokens = exact_window_tokens
@@ -95,6 +103,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         self.head_dim = head_dim
         self.base_chunk_tokens = base_chunk_tokens
         self.banks_per_level = banks_per_level
+        self.memory_capacity = memory_capacity
         self.gates = gates
         self.default_memory_gate_logit = default_memory_gate_logit
         self._attention_ref = (
@@ -105,6 +114,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         self.values: torch.Tensor | None = None
         self._exact_positions: torch.Tensor | None = None
         self.memory: MemoryBackend | None = None
+        self.decode_workspace: torch.Tensor | None = None
         self.cumulative_length = 0
         self._exact_length = 0
         self._recent_start = 0
@@ -182,6 +192,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
                 base_chunk_tokens=self.base_chunk_tokens,
                 banks_per_level=self.banks_per_level,
                 device=self.device,
+                initial_capacity=self.memory_capacity or 4,
             )
         return TieredLinearMemory(
             self.num_kv_heads,
@@ -212,6 +223,18 @@ class HybridKVCacheLayer(CacheLayerMixin):
             self.exact_window_tokens, dtype=torch.long
         )
         self.memory = self._new_memory()
+        if (
+            self.device.type == "cuda"
+            and self.head_dim == 128
+            and self.dtype in (torch.float16, torch.bfloat16)
+        ):
+            self.decode_workspace = torch.empty(
+                MAX_SPLIT_PARTITIONS,
+                2 * self.num_kv_heads,
+                SPLIT_STATE_SIZE,
+                dtype=torch.float32,
+                device=self.device,
+            )
         self.is_initialized = True
 
     def _validate_new_states(
@@ -269,6 +292,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
                     self.sink_tokens, self._exact_length
                 ),
                 recent_start=0 if initial_prefill else self._recent_start,
+                decode_workspace=self.decode_workspace,
                 initial_prefill=initial_prefill,
                 gates=self.gates,
                 default_memory_gate_logit=self.default_memory_gate_logit,
@@ -519,14 +543,14 @@ class HybridDynamicCache(Cache):
 
         parameter = next(model.parameters())
         allocation = None
+        reserved_banks = tiered_bank_capacity(
+            config.max_position_embeddings,
+            base_chunk_tokens=base_chunk_tokens,
+            banks_per_level=banks_per_level,
+        )
         if window_tokens is None:
             if parameter.device.type != "cuda":
                 raise ValueError("window_tokens is required for a model that is not on CUDA")
-            reserved_banks = tiered_bank_capacity(
-                config.max_position_embeddings,
-                base_chunk_tokens=base_chunk_tokens,
-                banks_per_level=banks_per_level,
-            )
             allocation_policy = replace(
                 policy,
                 state_banks=max(policy.state_banks, reserved_banks),
@@ -558,6 +582,7 @@ class HybridDynamicCache(Cache):
                 gates=gates,
                 base_chunk_tokens=base_chunk_tokens,
                 banks_per_level=banks_per_level,
+                memory_capacity=reserved_banks,
                 default_memory_gate_logit=default_memory_gate_logit,
             )
             for layer_idx, decoder_layer in enumerate(decoder_layers)

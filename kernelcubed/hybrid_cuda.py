@@ -56,6 +56,143 @@ def load_hybrid_extension(verbose: bool = False) -> ModuleType:
     )
 
 
+@torch.library.custom_op(
+    "kernelcubed::update_linear_memory_cuda",
+    mutates_args={"matrix", "normalizer"},
+    device_types="cuda",
+)
+def _update_linear_memory_cuda_op(
+    matrix: torch.Tensor,
+    normalizer: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+) -> None:
+    load_hybrid_extension().update_linear_memory(
+        matrix,
+        normalizer,
+        key,
+        value,
+    )
+
+
+@_update_linear_memory_cuda_op.register_fake
+def _update_linear_memory_cuda_fake(
+    matrix: torch.Tensor,
+    normalizer: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+) -> None:
+    return None
+
+
+@torch.library.custom_op(
+    "kernelcubed::read_linear_memory_cuda",
+    mutates_args=(),
+    device_types="cuda",
+)
+def _read_linear_memory_cuda_op(
+    query: torch.Tensor,
+    matrix: torch.Tensor,
+    normalizer: torch.Tensor,
+    epsilon: float,
+) -> torch.Tensor:
+    return load_hybrid_extension().read_linear_memory(
+        query,
+        matrix,
+        normalizer,
+        epsilon,
+    )
+
+
+@_read_linear_memory_cuda_op.register_fake
+def _read_linear_memory_cuda_fake(
+    query: torch.Tensor,
+    matrix: torch.Tensor,
+    normalizer: torch.Tensor,
+    epsilon: float,
+) -> torch.Tensor:
+    return torch.empty_like(query)
+
+
+@torch.library.custom_op(
+    "kernelcubed::mix_linear_memory_cuda",
+    mutates_args=(),
+    device_types="cuda",
+)
+def _mix_linear_memory_cuda_op(
+    exact_output: torch.Tensor,
+    query: torch.Tensor,
+    matrix: torch.Tensor,
+    normalizer: torch.Tensor,
+    memory_weight: torch.Tensor,
+    epsilon: float,
+) -> torch.Tensor:
+    return load_hybrid_extension().mix_linear_memory(
+        exact_output,
+        query,
+        matrix,
+        normalizer,
+        memory_weight,
+        epsilon,
+    )
+
+
+@_mix_linear_memory_cuda_op.register_fake
+def _mix_linear_memory_cuda_fake(
+    exact_output: torch.Tensor,
+    query: torch.Tensor,
+    matrix: torch.Tensor,
+    normalizer: torch.Tensor,
+    memory_weight: torch.Tensor,
+    epsilon: float,
+) -> torch.Tensor:
+    return torch.empty_like(query)
+
+
+@torch.library.custom_op(
+    "kernelcubed::mix_tiered_linear_memory_cuda",
+    mutates_args={"partials"},
+    device_types="cuda",
+)
+def _mix_tiered_linear_memory_cuda_op(
+    exact_output: torch.Tensor,
+    query: torch.Tensor,
+    matrices: torch.Tensor,
+    normalizers: torch.Tensor,
+    active_slots: torch.Tensor,
+    bank_gate_logits: torch.Tensor,
+    memory_gate_logits: torch.Tensor,
+    partials: torch.Tensor,
+    epsilon: float,
+) -> torch.Tensor:
+    return load_hybrid_extension().mix_tiered_linear_memory(
+        exact_output,
+        query,
+        matrices,
+        normalizers,
+        active_slots,
+        bank_gate_logits,
+        memory_gate_logits,
+        partials,
+        epsilon,
+    )
+
+
+@_mix_tiered_linear_memory_cuda_op.register_fake
+def _mix_tiered_linear_memory_cuda_fake(
+    exact_output: torch.Tensor,
+    query: torch.Tensor,
+    matrices: torch.Tensor,
+    normalizers: torch.Tensor,
+    active_slots: torch.Tensor,
+    bank_gate_logits: torch.Tensor,
+    memory_gate_logits: torch.Tensor,
+    partials: torch.Tensor,
+    epsilon: float,
+) -> torch.Tensor:
+    return torch.empty_like(query)
+
+
 def _validate_cuda_state(state: LinearMemoryState) -> None:
     state.validate()
     if state.head_dim != 128:
@@ -95,8 +232,7 @@ def update_linear_memory_cuda(
     if key.stride(-1) != 1 or value.stride(-1) != 1:
         raise ValueError("the final K/V update dimension must be contiguous")
 
-    extension = load_hybrid_extension()
-    extension.update_linear_memory(
+    _update_linear_memory_cuda_op(
         state.matrix,
         state.normalizer,
         key,
@@ -129,7 +265,7 @@ def read_linear_memory_cuda(
         raise ValueError("query must be contiguous")
     if epsilon <= 0:
         raise ValueError("epsilon must be positive")
-    return load_hybrid_extension().read_linear_memory(
+    return _read_linear_memory_cuda_op(
         query,
         state.matrix,
         state.normalizer,
@@ -173,7 +309,7 @@ def mix_linear_memory_cuda(
         raise ValueError("memory_weight must be contiguous float32 on query GPU")
     if epsilon <= 0:
         raise ValueError("epsilon must be positive")
-    return load_hybrid_extension().mix_linear_memory(
+    return _mix_linear_memory_cuda_op(
         exact_output,
         query,
         state.matrix,
@@ -270,7 +406,7 @@ def mix_tiered_linear_memory_cuda(
         )
     if epsilon <= 0:
         raise ValueError("epsilon must be positive")
-    return load_hybrid_extension().mix_tiered_linear_memory(
+    return _mix_tiered_linear_memory_cuda_op(
         exact_output,
         query,
         matrices,
