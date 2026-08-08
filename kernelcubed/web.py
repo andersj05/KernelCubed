@@ -79,7 +79,7 @@ class ChatRuntime:
             return
         with self._state_lock:
             self.model = model
-            self.tokenizer = tokenize
+            self.tokenizer = tokenizer
             self.device_name = device_name
             self.state = "ready"
 
@@ -118,7 +118,7 @@ class ChatRuntime:
         if self.state != "ready" or self.model is None or self.tokenizer is None:
             raise RuntimeError("The model is not ready yet.")
 
-        from transformers import TextIteratorStreame
+        from transformers import TextIteratorStreamer
 
         runtime = self
 
@@ -326,7 +326,7 @@ def make_handler(runtime: ChatRuntime) -> type[BaseHTTPRequestHandler]:
                     except (BrokenPipeError, ConnectionResetError):
                         pass
 
-    return Handle
+    return Handler
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -1,8 +1,16 @@
 import argparse
+from http.server import BaseHTTPRequestHandler
 import json
 import unittest
+from unittest.mock import patch
 
-from kernelcubed.web import ASSETS, ChatRuntime, build_parser, encode_event
+from kernelcubed.web import (
+    ASSETS,
+    ChatRuntime,
+    build_parser,
+    encode_event,
+    make_handler,
+)
 
 
 class WebTests(unittest.TestCase):
@@ -46,6 +54,31 @@ class WebTests(unittest.TestCase):
             [{"role": "system", "content": "Be concise."}],
         )
 
+
+    def test_load_publishes_model_and_tokenizer(self) -> None:
+        args = build_parser().parse_args(["--device", "cpu"])
+        model = object()
+        tokenizer = object()
+        runtime = ChatRuntime(args)
+
+        with patch(
+            "kernelcubed.web.load_model_and_tokenizer",
+            return_value=(model, tokenizer),
+        ):
+            runtime.load()
+
+        self.assertEqual(runtime.state, "ready")
+        self.assertIs(runtime.model, model)
+        self.assertIs(runtime.tokenizer, tokenizer)
+        self.assertEqual(runtime.device_name, "cpu")
+
+    def test_make_handler_returns_request_handler_type(self) -> None:
+        args = build_parser().parse_args(["--device", "cpu"])
+        runtime = ChatRuntime(args)
+
+        handler_type = make_handler(runtime)
+
+        self.assertTrue(issubclass(handler_type, BaseHTTPRequestHandler))
 
 if __name__ == "__main__":
     unittest.main()
