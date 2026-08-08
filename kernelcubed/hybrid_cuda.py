@@ -44,7 +44,7 @@ def load_hybrid_extension(verbose: bool = False) -> ModuleType:
     from torch.utils.cpp_extension import load
 
     return load(
-        name="kernelcubed_hybrid_memory_v6",
+        name="kernelcubed_hybrid_memory_v7",
         sources=[
             str(SOURCE_DIRECTORY / "hybrid_memory.cpp"),
             str(SOURCE_DIRECTORY / "hybrid_memory.cu"),
@@ -92,8 +92,8 @@ def update_linear_memory_cuda(
         raise ValueError("key and value must be CUDA tensors")
     if key.device != state.matrix.device or value.device != state.matrix.device:
         raise ValueError("K/V and compressed state must share one GPU")
-    if not key.is_contiguous() or not value.is_contiguous():
-        raise ValueError("K/V update chunks must be contiguous")
+    if key.stride(-1) != 1 or value.stride(-1) != 1:
+        raise ValueError("the final K/V update dimension must be contiguous")
 
     extension = load_hybrid_extension()
     extension.update_linear_memory(

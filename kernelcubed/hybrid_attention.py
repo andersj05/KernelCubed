@@ -225,7 +225,7 @@ class LinearMemoryState:
         key: torch.Tensor,
         value: torch.Tensor,
     ) -> "LinearMemoryState":
-        """Return a state including a contiguous chunk of evicted K/V tokens."""
+        """Return a state including a chunk of evicted K/V tokens."""
         self.validate()
         _validate_kv_chunk(key, value, self.num_kv_heads, self.head_dim)
         if key.device != self.matrix.device:

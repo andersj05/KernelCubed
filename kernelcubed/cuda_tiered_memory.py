@@ -221,8 +221,8 @@ class CudaTieredLinearMemory:
         while cursor < key.shape[0]:
             room = self.base_chunk_tokens - self._pending_tokens
             take = min(room, key.shape[0] - cursor)
-            key_chunk = key[cursor : cursor + take].contiguous()
-            value_chunk = value[cursor : cursor + take].contiguous()
+            key_chunk = key[cursor : cursor + take]
+            value_chunk = value[cursor : cursor + take]
             state = LinearMemoryState(
                 self.matrices[self._pending_slot],
                 self.normalizers[self._pending_slot],

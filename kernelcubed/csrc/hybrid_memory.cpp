@@ -69,8 +69,9 @@ void update_linear_memory(
     const torch::Tensor& value) {
   check_state(matrix, normalizer);
   TORCH_CHECK(key.is_cuda() && value.is_cuda(), "K/V must be CUDA");
-  TORCH_CHECK(key.is_contiguous(), "key must be contiguous");
-  TORCH_CHECK(value.is_contiguous(), "value must be contiguous");
+  TORCH_CHECK(
+      key.stride(2) == 1 && value.stride(2) == 1,
+      "the final K/V update dimension must be contiguous");
   TORCH_CHECK(
       key.dim() == 3 && key.size(0) > 0 &&
           key.size(1) == matrix.size(0) && key.size(2) == kHeadDim,

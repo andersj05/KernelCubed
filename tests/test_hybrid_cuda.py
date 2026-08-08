@@ -108,6 +108,41 @@ class HybridCudaTests(unittest.TestCase):
 
 
 
+    def test_strided_ring_eviction_update_matches_reference(self) -> None:
+        generator = torch.Generator(device="cuda").manual_seed(811)
+        key_storage = torch.randn(
+            1,
+            8,
+            4,
+            128,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        value_storage = torch.randn(
+            key_storage.shape,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        key = key_storage[:, :, 2, :]
+        value = value_storage[:, :, 2, :]
+        self.assertFalse(key.is_contiguous())
+
+        expected = LinearMemoryState.empty(
+            8, 128, device="cuda"
+        ).update(key, value)
+        actual = LinearMemoryState.empty(8, 128, device="cuda")
+        actual = update_linear_memory_cuda(actual, key, value)
+        torch.cuda.synchronize()
+
+        torch.testing.assert_close(
+            actual.matrix, expected.matrix, atol=2e-3, rtol=2e-3
+        )
+        torch.testing.assert_close(
+            actual.normalizer, expected.normalizer, atol=2e-3, rtol=2e-3
+        )
+
     def test_cuda_tiered_pool_grows_and_preserves_bank_semantics(self) -> None:
         generator = torch.Generator(device="cuda").manual_seed(113)
         device = torch.device("cuda", torch.cuda.current_device())

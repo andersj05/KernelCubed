@@ -29,20 +29,27 @@ __global__ void update_linear_memory_kernel(
     const scalar_t* __restrict__ key,
     const scalar_t* __restrict__ value,
     int tokens,
-    int kv_heads) {
+    int kv_heads,
+    int key_token_stride,
+    int key_head_stride,
+    int value_token_stride,
+    int value_head_stride) {
   const int kv_head = blockIdx.x;
   const int thread = threadIdx.x;
-  const int token_stride = kv_heads * kHeadDim;
 
   for (int index = thread; index < kStateValues; index += blockDim.x) {
     const int feature = index / kHeadDim;
     const int dimension = index % kHeadDim;
     float delta = 0.0f;
     for (int token = 0; token < tokens; ++token) {
-      const int base = token * token_stride + kv_head * kHeadDim;
+      const int key_base =
+          token * key_token_stride + kv_head * key_head_stride;
+      const int value_base =
+          token * value_token_stride + kv_head * value_head_stride;
       const float key_feature = positive_feature(
-          static_cast<float>(key[base + feature]));
-      delta += key_feature * static_cast<float>(value[base + dimension]);
+          static_cast<float>(key[key_base + feature]));
+      delta += key_feature *
+          static_cast<float>(value[value_base + dimension]);
     }
     matrix[kv_head * kStateValues + index] += delta;
   }
@@ -50,8 +57,9 @@ __global__ void update_linear_memory_kernel(
   if (thread < kHeadDim) {
     float delta = 0.0f;
     for (int token = 0; token < tokens; ++token) {
-      const int base = token * token_stride + kv_head * kHeadDim;
-      delta += positive_feature(static_cast<float>(key[base + thread]));
+      const int key_base =
+          token * key_token_stride + kv_head * key_head_stride;
+      delta += positive_feature(static_cast<float>(key[key_base + thread]));
     }
     normalizer[kv_head * kHeadDim + thread] += delta;
   }
@@ -64,11 +72,14 @@ __global__ void update_linear_memory_tiled_kernel(
     const scalar_t* __restrict__ key,
     const scalar_t* __restrict__ value,
     int tokens,
-    int kv_heads) {
+    int kv_heads,
+    int key_token_stride,
+    int key_head_stride,
+    int value_token_stride,
+    int value_head_stride) {
   const int kv_head = blockIdx.x;
   const int tile = blockIdx.y;
   const int thread = threadIdx.x;
-  const int token_stride = kv_heads * kHeadDim;
   const int tile_start = tile * kChunkUpdateTileValues;
   const int tile_end = tile_start + kChunkUpdateTileValues;
 
@@ -80,10 +91,14 @@ __global__ void update_linear_memory_tiled_kernel(
     const int dimension = index % kHeadDim;
     float delta = 0.0f;
     for (int token = 0; token < tokens; ++token) {
-      const int base = token * token_stride + kv_head * kHeadDim;
+      const int key_base =
+          token * key_token_stride + kv_head * key_head_stride;
+      const int value_base =
+          token * value_token_stride + kv_head * value_head_stride;
       const float key_feature = positive_feature(
-          static_cast<float>(key[base + feature]));
-      delta += key_feature * static_cast<float>(value[base + dimension]);
+          static_cast<float>(key[key_base + feature]));
+      delta += key_feature *
+          static_cast<float>(value[value_base + dimension]);
     }
     matrix[kv_head * kStateValues + index] += delta;
   }
@@ -91,8 +106,9 @@ __global__ void update_linear_memory_tiled_kernel(
   if (tile == 0 && thread < kHeadDim) {
     float delta = 0.0f;
     for (int token = 0; token < tokens; ++token) {
-      const int base = token * token_stride + kv_head * kHeadDim;
-      delta += positive_feature(static_cast<float>(key[base + thread]));
+      const int key_base =
+          token * key_token_stride + kv_head * key_head_stride;
+      delta += positive_feature(static_cast<float>(key[key_base + thread]));
     }
     normalizer[kv_head * kHeadDim + thread] += delta;
   }
@@ -257,6 +273,10 @@ void launch_update(
     const torch::Tensor& value) {
   const int tokens = static_cast<int>(key.size(0));
   const int kv_heads = static_cast<int>(key.size(1));
+  const int key_token_stride = static_cast<int>(key.stride(0));
+  const int key_head_stride = static_cast<int>(key.stride(1));
+  const int value_token_stride = static_cast<int>(value.stride(0));
+  const int value_head_stride = static_cast<int>(value.stride(1));
   const dim3 block(256);
   cudaStream_t stream = c10::cuda::getCurrentCUDAStream();
   if (tokens == 1) {
@@ -267,7 +287,11 @@ void launch_update(
         key.const_data_ptr<scalar_t>(),
         value.const_data_ptr<scalar_t>(),
         tokens,
-        kv_heads);
+        kv_heads,
+        key_token_stride,
+        key_head_stride,
+        value_token_stride,
+        value_head_stride);
   } else {
     const dim3 grid(kv_heads, kChunkUpdateTiles);
     update_linear_memory_tiled_kernel<scalar_t>
@@ -277,7 +301,11 @@ void launch_update(
             key.const_data_ptr<scalar_t>(),
             value.const_data_ptr<scalar_t>(),
             tokens,
-            kv_heads);
+            kv_heads,
+            key_token_stride,
+            key_head_stride,
+            value_token_stride,
+            value_head_stride);
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
