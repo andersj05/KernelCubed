@@ -5,14 +5,14 @@ from __future__ import annotations
 import argparse
 from collections.abc import Iterator, Sequence
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServe
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
 import time
 from typing import Any
 from urllib.parse import urlparse
-import webbrowse
+import webbrowser
 
 import torch
 
@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not open the UI in the default browser.",
     )
-    return parse
+    return parser
 
 
 class ChatRuntime:
