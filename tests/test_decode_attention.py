@@ -6,6 +6,7 @@ import torch.nn.functional as F
 from kernelcubed.decode_attention import (
     clear_decode_workspaces,
     decode_attention,
+    decode_attention_ring,
     get_decode_workspace,
     validate_decode_inputs,
 )
@@ -102,6 +103,62 @@ class DecodeAttentionCudaTests(unittest.TestCase):
 
     def test_split_strided_cache_matches_sdpa(self) -> None:
         self.assert_matches_sdpa(769, strided_cache=True)
+
+    def test_ring_cache_matches_logical_sdpa_order(self) -> None:
+        sequence_length = 37
+        sink_tokens = 3
+        recent_start = 11
+        generator = torch.Generator(device="cuda").manual_seed(913)
+        query = torch.randn(
+            1,
+            16,
+            128,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        logical_key = torch.randn(
+            sequence_length,
+            8,
+            128,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        logical_value = torch.randn(
+            logical_key.shape,
+            device="cuda",
+            dtype=torch.bfloat16,
+            generator=generator,
+        )
+        physical_key = torch.empty_like(logical_key)
+        physical_value = torch.empty_like(logical_value)
+        physical_key[:sink_tokens].copy_(logical_key[:sink_tokens])
+        physical_value[:sink_tokens].copy_(logical_value[:sink_tokens])
+        recent_capacity = sequence_length - sink_tokens
+        for logical_index in range(sink_tokens, sequence_length):
+            physical_index = sink_tokens + (
+                recent_start + logical_index - sink_tokens
+            ) % recent_capacity
+            physical_key[physical_index].copy_(logical_key[logical_index])
+            physical_value[physical_index].copy_(logical_value[logical_index])
+
+        expected = F.scaled_dot_product_attention(
+            query.transpose(0, 1).unsqueeze(0),
+            logical_key.transpose(0, 1).unsqueeze(0),
+            logical_value.transpose(0, 1).unsqueeze(0),
+            dropout_p=0.0,
+            enable_gqa=True,
+        ).squeeze(0).transpose(0, 1)
+        actual = decode_attention_ring(
+            query,
+            physical_key,
+            physical_value,
+            sequence_length=sequence_length,
+            sink_tokens=sink_tokens,
+            recent_start=recent_start,
+        )
+        torch.testing.assert_close(actual, expected, atol=2e-2, rtol=2e-2)
 
     def test_workspace_is_reused_on_same_stream(self) -> None:
         clear_decode_workspaces()
