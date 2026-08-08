@@ -37,6 +37,83 @@ class GenerationReport:
         return self.output_tokens / self.elapsed_seconds
 
 
+@dataclass
+class InferenceRuntime:
+    """Generation cache/compile policy shared by terminal and web runners."""
+
+    requested_compile: bool
+    max_cache_len: int
+    state: str
+    compile_config: Any | None = None
+    warmup_seconds: float = 0.0
+    fallback_error: str | None = None
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> "InferenceRuntime":
+        requested = bool(getattr(args, "compile_model", False))
+        max_cache_len = int(args.max_context)
+        if not requested:
+            return cls(
+                requested_compile=False,
+                max_cache_len=max_cache_len,
+                state="eager",
+            )
+
+        unsupported_reason: str | None = None
+        if args.attention_backend != "sdpa":
+            unsupported_reason = (
+                "compiled generation currently requires "
+                "--attention-backend sdpa"
+            )
+        elif torch.device(args.device).type != "cuda":
+            unsupported_reason = (
+                "compiled generation currently requires a CUDA device"
+            )
+        if unsupported_reason is not None:
+            return cls(
+                requested_compile=True,
+                max_cache_len=max_cache_len,
+                state="eager-fallback",
+                fallback_error=unsupported_reason,
+            )
+
+        from transformers import CompileConfig
+
+        return cls(
+            requested_compile=True,
+            max_cache_len=max_cache_len,
+            state="warming",
+            compile_config=CompileConfig(
+                fullgraph=False,
+                dynamic=False,
+                mode="reduce-overhead",
+            ),
+        )
+
+    def generation_options(self) -> dict[str, Any]:
+        if self.state not in {"warming", "compiled"}:
+            return {}
+        return {
+            "cache_implementation": "static",
+            "max_cache_len": self.max_cache_len,
+            "compile_config": self.compile_config,
+        }
+
+    def mark_compiled(self, elapsed_seconds: float) -> None:
+        self.state = "compiled"
+        self.warmup_seconds = elapsed_seconds
+
+    def activate_eager_fallback(
+        self,
+        error: str,
+        elapsed_seconds: float,
+    ) -> None:
+        self.state = "eager-fallback"
+        self.compile_config = None
+        self.warmup_seconds = elapsed_seconds
+        self.fallback_error = error
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Chat with local Qwen using SDPA prefill and custom CUDA decode."
@@ -54,6 +131,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="bfloat16",
     )
     parser.add_argument("--max-context", type=int, default=4096)
+    parser.add_argument(
+        "--compile",
+        dest="compile_model",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Compile exact SDPA decode with a fixed-capacity static KV cache.",
+    )
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--top-p", type=float, default=0.9)
@@ -152,11 +236,68 @@ def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any]:
     return model, tokenizer
 
 
+def prewarm_inference_runtime(
+    model: Any,
+    tokenizer: Any,
+    args: argparse.Namespace,
+    runtime: InferenceRuntime,
+) -> bool:
+    """Compile the fixed-shape decode graph, falling back to eager on failure."""
+    if runtime.state != "warming":
+        return False
+
+    started = time.perf_counter()
+    device = torch.device(args.device)
+    try:
+        token_id = tokenizer.bos_token_id
+        if token_id is None:
+            token_id = tokenizer.eos_token_id
+        if token_id is None:
+            raise ValueError("tokenizer has no BOS or EOS token for warmup")
+        pad_token_id = tokenizer.eos_token_id
+        if pad_token_id is None:
+            pad_token_id = token_id
+
+        input_ids = torch.tensor([[token_id]], dtype=torch.long, device=device)
+        attention_mask = torch.ones_like(input_ids)
+        options = {
+            "max_new_tokens": 2,
+            "min_new_tokens": 2,
+            "use_cache": True,
+            "do_sample": False,
+            "pad_token_id": pad_token_id,
+            **runtime.generation_options(),
+        }
+        with torch.inference_mode():
+            model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                **options,
+            )
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+    except Exception as exc:
+        elapsed = time.perf_counter() - started
+        runtime.activate_eager_fallback(
+            f"{type(exc).__name__}: {exc}",
+            elapsed,
+        )
+        try:
+            torch.compiler.reset()
+        except Exception:
+            pass
+        return False
+
+    runtime.mark_compiled(time.perf_counter() - started)
+    return True
+
+
 def generate_reply(
     model: Any,
     tokenizer: Any,
     messages: list[dict[str, str]],
     args: argparse.Namespace,
+    inference_runtime: InferenceRuntime | None = None,
 ) -> GenerationReport:
     encoded_prompt = tokenizer.apply_chat_template(
         messages,
@@ -186,6 +327,9 @@ def generate_reply(
         "pad_token_id": tokenizer.eos_token_id,
         **sampling_options(args.temperature, args.top_p),
     }
+    if inference_runtime is None:
+        inference_runtime = InferenceRuntime.from_args(args)
+    options.update(inference_runtime.generation_options())
 
     reset_attention_stats()
     if device.type == "cuda":
@@ -217,10 +361,17 @@ def run_turn(
     model: Any,
     tokenizer: Any,
     args: argparse.Namespace,
+    inference_runtime: InferenceRuntime | None = None,
 ) -> GenerationReport:
     messages.append({"role": "user", "content": user_text})
     try:
-        report = generate_reply(model, tokenizer, messages, args)
+        report = generate_reply(
+            model,
+            tokenizer,
+            messages,
+            args,
+            inference_runtime,
+        )
     except Exception:
         messages.pop()
         raise
@@ -237,6 +388,7 @@ def interactive_chat(
     model: Any,
     tokenizer: Any,
     args: argparse.Namespace,
+    inference_runtime: InferenceRuntime | None = None,
 ) -> int:
     messages = initial_messages(args.system_prompt)
     print(
@@ -273,6 +425,7 @@ def interactive_chat(
                 model,
                 tokenizer,
                 args,
+                inference_runtime,
             )
         except ValueError as exc:
             print(f"error: {exc}")
@@ -295,6 +448,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     model, tokenizer = load_model_and_tokenizer(args)
     print("Model loaded.")
 
+    inference_runtime = InferenceRuntime.from_args(args)
+    if inference_runtime.state == "warming":
+        print("Compiling and warming the static-cache decode path...")
+        prewarm_inference_runtime(model, tokenizer, args, inference_runtime)
+    if inference_runtime.state == "compiled":
+        print(
+            "Compiled decode ready "
+            f"({inference_runtime.warmup_seconds:.1f}s warmup)."
+        )
+    elif inference_runtime.fallback_error is not None:
+        print(f"Using eager generation: {inference_runtime.fallback_error}")
+
     if args.prompt is not None:
         messages = initial_messages(args.system_prompt)
         report = run_turn(
@@ -303,10 +468,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             model,
             tokenizer,
             args,
+            inference_runtime,
         )
         print_reply(report)
         return 0
-    return interactive_chat(model, tokenizer, args)
+    return interactive_chat(
+        model,
+        tokenizer,
+        args,
+        inference_runtime,
+    )
 
 
 if __name__ == "__main__":

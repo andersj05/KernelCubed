@@ -19,6 +19,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(args.host, "127.0.0.1")
         self.assertEqual(args.port, 7860)
         self.assertFalse(args.no_open)
+        self.assertEqual(args.attention_backend, "sdpa")
+        self.assertTrue(args.compile_model)
 
     def test_stream_event_is_compact_ndjson(self) -> None:
         encoded = encode_event({"type": "delta", "text": "hello"})

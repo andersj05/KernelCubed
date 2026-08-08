@@ -17,10 +17,12 @@ import webbrowser
 import torch
 
 from .chat import (
+    InferenceRuntime,
     build_parser as build_chat_parser,
     initial_messages,
     load_model_and_tokenizer,
     normalize_prompt_ids,
+    prewarm_inference_runtime,
     sampling_options,
 )
 from .transformers_backend import get_attention_stats, reset_attention_stats
@@ -37,7 +39,11 @@ ASSETS = {
 def build_parser() -> argparse.ArgumentParser:
     parser = build_chat_parser()
     parser.description = "Run the local KernelCubed chat web UI."
-    parser.set_defaults(prompt=None)
+    parser.set_defaults(
+        prompt=None,
+        attention_backend="sdpa",
+        compile_model=True,
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7860)
     parser.add_argument(
@@ -57,6 +63,7 @@ class ChatRuntime:
         self.tokenizer: Any | None = None
         self.messages = initial_messages(args.system_prompt)
         self.state = "loading"
+        self.inference = InferenceRuntime.from_args(args)
         self.error: str | None = None
         self.device_name = args.device
         self._generation_lock = threading.Lock()
@@ -81,6 +88,18 @@ class ChatRuntime:
             self.model = model
             self.tokenizer = tokenizer
             self.device_name = device_name
+            if self.inference.state == "warming":
+                self.state = "warming"
+
+        if self.inference.state == "warming":
+            prewarm_inference_runtime(
+                model,
+                tokenizer,
+                self.args,
+                self.inference,
+            )
+
+        with self._state_lock:
             self.state = "ready"
 
     def status(self) -> dict[str, Any]:
@@ -95,6 +114,10 @@ class ChatRuntime:
                 "max_context": self.args.max_context,
                 "max_new_tokens": self.args.max_new_tokens,
                 "thinking": self.args.thinking,
+                "inference_mode": self.inference.state,
+                "compile_requested": self.inference.requested_compile,
+                "compile_warmup_seconds": self.inference.warmup_seconds,
+                "compile_fallback_error": self.inference.fallback_error,
             }
 
     def reset(self) -> bool:
@@ -166,6 +189,7 @@ class ChatRuntime:
             "streamer": streamer,
             **sampling_options(self.args.temperature, self.args.top_p),
         }
+        options.update(self.inference.generation_options())
         result: dict[str, Any] = {}
 
         reset_attention_stats()
