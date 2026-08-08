@@ -36,6 +36,17 @@ class WebTests(unittest.TestCase):
         for filename, _ in ASSETS.values():
             self.assertTrue((WEB_ROOT / filename).is_file(), filename)
 
+    def test_frontend_handles_compiled_runtime_status(self) -> None:
+        from kernelcubed.web import WEB_ROOT
+
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        javascript = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn('id="runtime-value"', html)
+        self.assertIn("status.inference_mode", javascript)
+        self.assertIn('status.state === "warming"', javascript)
+        self.assertIn("status.compile_fallback_error", javascript)
+
     def test_reset_restores_only_system_prompt(self) -> None:
         args = argparse.Namespace(
             system_prompt="Be concise.",
@@ -73,6 +84,10 @@ class WebTests(unittest.TestCase):
         self.assertIs(runtime.model, model)
         self.assertIs(runtime.tokenizer, tokenizer)
         self.assertEqual(runtime.device_name, "cpu")
+        status = runtime.status()
+        self.assertTrue(status["compile_requested"])
+        self.assertEqual(status["inference_mode"], "eager-fallback")
+        self.assertIsNotNone(status["compile_fallback_error"])
 
     def test_make_handler_returns_request_handler_type(self) -> None:
         args = build_parser().parse_args(["--device", "cpu"])
