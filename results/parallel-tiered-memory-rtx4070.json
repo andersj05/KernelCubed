@@ -1,0 +1,131 @@
+{
+  "date": "2026-08-06",
+  "branch": "dev",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "total_memory_bytes": 8585216000
+  },
+  "software": {
+    "torch": "2.11.0+cu130",
+    "cuda": "13.0",
+    "transformers": "5.14.1",
+    "dtype": "bfloat16",
+    "state_dtype": "float32"
+  },
+  "milestones": [
+    {
+      "commit": "2e3b4a6",
+      "description": "Parallelize tiered memory reads"
+    },
+    {
+      "commit": "6aadbde",
+      "description": "Add dynamic CUDA tiered memory pool"
+    },
+    {
+      "commit": "e32adef",
+      "description": "Use native tiered memory in Transformers"
+    },
+    {
+      "commit": "1a95680",
+      "description": "Remove hybrid decode synchronization"
+    },
+    {
+      "commit": "edfe508",
+      "description": "Tile compressed memory chunk updates"
+    }
+  ],
+  "parallel_bank_read": {
+    "method": "CUDA-event median; 50 warmups and 200 repeats; Qwen3-0.6B geometry with 16 query heads, 8 KV heads, and head dimension 128. Fragmented and parallel values for each bank count were measured in the same process.",
+    "results": [
+      {
+        "banks": 1,
+        "fragmented_ms": 0.814128,
+        "parallel_ms": 0.098304,
+        "speedup": 8.282,
+        "parallel_blocks": 32
+      },
+      {
+        "banks": 3,
+        "fragmented_ms": 1.101312,
+        "parallel_ms": 0.104576,
+        "speedup": 10.531,
+        "parallel_blocks": 64
+      },
+      {
+        "banks": 7,
+        "fragmented_ms": 1.841792,
+        "parallel_ms": 0.097312,
+        "speedup": 18.927,
+        "parallel_blocks": 128
+      },
+      {
+        "banks": 11,
+        "fragmented_ms": 2.512272,
+        "parallel_ms": 0.069632,
+        "speedup": 36.079,
+        "parallel_blocks": 192
+      }
+    ]
+  },
+  "qwen3_0_6b_decode": {
+    "method": "Local Qwen3-0.6B, batch 1, random 512-token prompt, 3 warmup tokens, 10 measured tokens, BF16, exact window 128, sink 4, base memory chunk 32. Each row compares full and hybrid within one adjacent run.",
+    "fragmented_reference_run": {
+      "full_wall_ms_per_token": 64.13,
+      "hybrid_wall_ms_per_token": 154.53,
+      "hybrid_tokens_per_second": 6.47,
+      "hybrid_over_full_speed": 0.415,
+      "physical_kv_tokens": 128,
+      "compressed_tokens": 397,
+      "banks": 6
+    },
+    "native_pool_before_sync_removal": {
+      "full_wall_ms_per_token": 64.3079,
+      "full_gpu_ms_per_token": 60.7802,
+      "hybrid_wall_ms_per_token": 114.5717,
+      "hybrid_gpu_ms_per_token": 108.4748,
+      "full_tokens_per_second": 15.55,
+      "hybrid_tokens_per_second": 8.728,
+      "hybrid_over_full_speed": 0.5613,
+      "physical_kv_tokens": 128,
+      "compressed_tokens": 397,
+      "banks": 6,
+      "pool_capacity": 8
+    },
+    "native_pool_without_layer_sync": {
+      "full_wall_ms_per_token": 67.4793,
+      "full_gpu_ms_per_token": 63.7023,
+      "hybrid_wall_ms_per_token": 73.0984,
+      "hybrid_gpu_ms_per_token": 69.1211,
+      "full_tokens_per_second": 14.819,
+      "hybrid_tokens_per_second": 13.68,
+      "hybrid_over_full_speed": 0.9231,
+      "physical_kv_tokens": 128,
+      "compressed_tokens": 397,
+      "banks": 6,
+      "pool_capacity": 8
+    }
+  },
+  "update_kernel_experiments": {
+    "method": "CUDA-event medians from adjacent processes. Laptop GPU clock state varied, so absolute cross-process ratios are directional rather than controlled.",
+    "original_8_block": {
+      "one_token_ms": 0.070656,
+      "thirty_two_tokens_ms": 0.152064
+    },
+    "fully_tiled_128_block_experiment": {
+      "one_token_ms": 0.074256,
+      "thirty_two_tokens_ms": 0.063488
+    },
+    "production_policy": "Use the unchanged 8-block kernel for one-token eviction and the separate 128-block tiled kernel for multi-token chunks."
+  },
+  "test_result": {
+    "command": "python -m unittest discover -s tests -v",
+    "passed": 78,
+    "failed": 0
+  },
+  "caveats": [
+    "The compressed-memory feature map and distilled gates still require model-quality evaluation.",
+    "Laptop GPU clocks varied between processes; use within-run ratios for decisions.",
+    "The 512-token end-to-end case is below the expected long-context crossover and primarily measures fixed model and launch overhead.",
+    "Nsight Compute and Nsight Systems were not installed, so no SASS or hardware-counter claim is made."
+  ]
+}

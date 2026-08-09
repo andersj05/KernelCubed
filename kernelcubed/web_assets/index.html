@@ -54,6 +54,7 @@
           <dl class="details">
             <div><dt>Model</dt><dd id="model-value">Qwen3 0.6B</dd></div>
             <div><dt>Backend</dt><dd id="backend-value">?</dd></div>
+            <div><dt>Runtime</dt><dd id="runtime-value">Loading</dd></div>
             <div><dt>Device</dt><dd id="device-value">?</dd></div>
             <div><dt>Custom decode</dt><dd id="custom-value">?</dd></div>
             <div><dt>SDPA calls</dt><dd id="sdpa-value">?</dd></div>
@@ -72,8 +73,8 @@
           <div class="messages" id="messages" aria-live="polite">
             <div class="empty-state" id="empty-state">
               <div class="empty-mark" aria-hidden="true">K?</div>
-              <h3>Ready when you are.</h3>
-              <p>Chat with the model running on your machine and watch its throughput as it responds.</p>
+              <h3 id="empty-title">Loading Qwen...</h3>
+              <p id="empty-copy">Preparing the model and its inference runtime on your machine.</p>
               <div class="suggestions" aria-label="Example prompts">
                 <button type="button">Explain this project simply</button>
                 <button type="button">Write a tiny Python function</button>

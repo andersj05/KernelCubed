@@ -20,6 +20,23 @@ __device__ __forceinline__ float warp_sum(float value) {
   return value;
 }
 
+__device__ __forceinline__ int physical_token_index(
+    int logical_token,
+    int physical_capacity,
+    int sink_tokens,
+    int recent_start) {
+  if (logical_token < sink_tokens) {
+    return logical_token;
+  }
+  const int recent_capacity = physical_capacity - sink_tokens;
+  int recent_index =
+      recent_start + logical_token - sink_tokens;
+  if (recent_index >= recent_capacity) {
+    recent_index -= recent_capacity;
+  }
+  return sink_tokens + recent_index;
+}
+
 template <typename scalar_t>
 __global__ void qwen_decode_attention_warp_kernel(
     const scalar_t* __restrict__ query,
@@ -27,6 +44,9 @@ __global__ void qwen_decode_attention_warp_kernel(
     const scalar_t* __restrict__ value_cache,
     scalar_t* __restrict__ output,
     int sequence_length,
+    int physical_capacity,
+    int sink_tokens,
+    int recent_start,
     int query_heads,
     int kv_heads,
     int key_token_stride,
@@ -57,9 +77,15 @@ __global__ void qwen_decode_attention_warp_kernel(
   float running_max = -FLT_MAX;
   float running_sum = 0.0f;
   for (int token = 0; token < sequence_length; ++token) {
-    const int key_base = token * key_token_stride + kv_head * key_head_stride;
+    const int physical_token = physical_token_index(
+        token,
+        physical_capacity,
+        sink_tokens,
+        recent_start);
+    const int key_base =
+        physical_token * key_token_stride + kv_head * key_head_stride;
     const int value_base =
-        token * value_token_stride + kv_head * value_head_stride;
+        physical_token * value_token_stride + kv_head * value_head_stride;
     float dot = 0.0f;
 #pragma unroll
     for (int index = 0; index < kValuesPerLane; ++index) {
@@ -110,6 +136,9 @@ __global__ void qwen_decode_attention_split_gqa2_kernel(
     const scalar_t* __restrict__ value_cache,
     float* __restrict__ partials,
     int sequence_length,
+    int physical_capacity,
+    int sink_tokens,
+    int recent_start,
     int query_heads,
     int kv_heads,
     int key_token_stride,
@@ -154,9 +183,15 @@ __global__ void qwen_decode_attention_split_gqa2_kernel(
   float running_sum_0 = 0.0f;
   float running_sum_1 = 0.0f;
   for (int token = token_begin; token < token_end; ++token) {
-    const int key_base = token * key_token_stride + kv_head * key_head_stride;
+    const int physical_token = physical_token_index(
+        token,
+        physical_capacity,
+        sink_tokens,
+        recent_start);
+    const int key_base =
+        physical_token * key_token_stride + kv_head * key_head_stride;
     const int value_base =
-        token * value_token_stride + kv_head * value_head_stride;
+        physical_token * value_token_stride + kv_head * value_head_stride;
     float dot_0 = 0.0f;
     float dot_1 = 0.0f;
 #pragma unroll
@@ -291,8 +326,11 @@ void launch_qwen_decode_attention(
     const torch::Tensor& value_cache,
     torch::Tensor& output,
     const torch::Tensor& workspace,
-    float scale) {
-  const int sequence_length = static_cast<int>(key_cache.size(0));
+    float scale,
+    int sequence_length,
+    int sink_tokens,
+    int recent_start) {
+  const int physical_capacity = static_cast<int>(key_cache.size(0));
   const int query_heads = static_cast<int>(query.size(1));
   const int kv_heads = static_cast<int>(key_cache.size(1));
   constexpr int kTokensPerPartition = 128;
@@ -313,6 +351,9 @@ void launch_qwen_decode_attention(
             value_cache.const_data_ptr<scalar_t>(),
             output.mutable_data_ptr<scalar_t>(),
             sequence_length,
+            physical_capacity,
+            sink_tokens,
+            recent_start,
             query_heads,
             kv_heads,
             key_token_stride,
@@ -334,6 +375,9 @@ void launch_qwen_decode_attention(
             value_cache.const_data_ptr<scalar_t>(),
             workspace.mutable_data_ptr<float>(),
             sequence_length,
+            physical_capacity,
+            sink_tokens,
+            recent_start,
             query_heads,
             kv_heads,
             key_token_stride,
@@ -359,7 +403,10 @@ torch::Tensor qwen_decode_attention_cuda(
     const torch::Tensor& key_cache,
     const torch::Tensor& value_cache,
     const torch::Tensor& workspace,
-    double scale) {
+    double scale,
+    int64_t sequence_length,
+    int64_t sink_tokens,
+    int64_t recent_start) {
   auto output = torch::empty_like(query);
   if (query.scalar_type() == at::ScalarType::Half) {
     launch_qwen_decode_attention<at::Half>(
@@ -368,7 +415,10 @@ torch::Tensor qwen_decode_attention_cuda(
         value_cache,
         output,
         workspace,
-        static_cast<float>(scale));
+        static_cast<float>(scale),
+        static_cast<int>(sequence_length),
+        static_cast<int>(sink_tokens),
+        static_cast<int>(recent_start));
   } else {
     launch_qwen_decode_attention<at::BFloat16>(
         query,
@@ -376,7 +426,10 @@ torch::Tensor qwen_decode_attention_cuda(
         value_cache,
         output,
         workspace,
-        static_cast<float>(scale));
+        static_cast<float>(scale),
+        static_cast<int>(sequence_length),
+        static_cast<int>(sink_tokens),
+        static_cast<int>(recent_start));
   }
   return output;
 }

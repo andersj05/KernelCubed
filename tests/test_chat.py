@@ -4,6 +4,7 @@ import torch
 
 from kernelcubed.chat import (
     GenerationReport,
+    InferenceRuntime,
     build_parser,
     format_report,
     initial_messages,
@@ -19,7 +20,33 @@ class ChatTests(unittest.TestCase):
         args = build_parser().parse_args([])
         self.assertEqual(args.attention_backend, BACKEND_NAME)
         self.assertEqual(args.max_context, 4096)
+        self.assertFalse(args.compile_model)
         self.assertFalse(args.thinking)
+
+    def test_compile_uses_fixed_capacity_static_cache_for_exact_sdpa(self) -> None:
+        args = build_parser().parse_args(
+            ["--compile", "--attention-backend", "sdpa"]
+        )
+
+        runtime = InferenceRuntime.from_args(args)
+        options = runtime.generation_options()
+
+        self.assertEqual(runtime.state, "warming")
+        self.assertEqual(options["cache_implementation"], "static")
+        self.assertEqual(options["max_cache_len"], args.max_context)
+        self.assertIs(options["compile_config"], runtime.compile_config)
+
+    def test_compile_falls_back_for_custom_attention(self) -> None:
+        args = build_parser().parse_args(["--compile"])
+
+        runtime = InferenceRuntime.from_args(args)
+
+        self.assertEqual(runtime.state, "eager-fallback")
+        self.assertEqual(runtime.generation_options(), {})
+        self.assertIn(
+            "requires --attention-backend sdpa",
+            runtime.fallback_error,
+        )
 
     def test_greedy_sampling_omits_sampling_parameters(self) -> None:
         self.assertEqual(

@@ -10,14 +10,20 @@ torch::Tensor qwen_decode_attention_cuda(
     const torch::Tensor& key_cache,
     const torch::Tensor& value_cache,
     const torch::Tensor& workspace,
-    double scale);
+    double scale,
+    int64_t sequence_length,
+    int64_t sink_tokens,
+    int64_t recent_start);
 
 torch::Tensor qwen_decode_attention(
     const torch::Tensor& query,
     const torch::Tensor& key_cache,
     const torch::Tensor& value_cache,
     const torch::Tensor& workspace,
-    double scale) {
+    double scale,
+    int64_t sequence_length = -1,
+    int64_t sink_tokens = 0,
+    int64_t recent_start = 0) {
   TORCH_CHECK(query.is_cuda(), "query must be a CUDA tensor");
   TORCH_CHECK(key_cache.is_cuda(), "key_cache must be a CUDA tensor");
   TORCH_CHECK(value_cache.is_cuda(), "value_cache must be a CUDA tensor");
@@ -81,8 +87,31 @@ torch::Tensor qwen_decode_attention(
       std::isfinite(scale) && scale > 0.0,
       "scale must be finite and positive");
 
+  if (sequence_length < 0) {
+    sequence_length = key_cache.size(0);
+  }
+  TORCH_CHECK(
+      sequence_length > 0 && sequence_length <= key_cache.size(0),
+      "logical sequence length must fit inside the physical KV cache");
+  TORCH_CHECK(
+      sink_tokens >= 0 && sink_tokens <= sequence_length,
+      "sink token count must fit inside the logical sequence");
+  const int64_t recent_capacity = key_cache.size(0) - sink_tokens;
+  TORCH_CHECK(
+      recent_start >= 0 &&
+          (recent_capacity == 0 ? recent_start == 0
+                                : recent_start < recent_capacity),
+      "recent ring start must fit inside the recent cache capacity");
+
   return qwen_decode_attention_cuda(
-      query, key_cache, value_cache, workspace, scale);
+      query,
+      key_cache,
+      value_cache,
+      workspace,
+      scale,
+      sequence_length,
+      sink_tokens,
+      recent_start);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
@@ -94,5 +123,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
       py::arg("key_cache"),
       py::arg("value_cache"),
       py::arg("workspace"),
-      py::arg("scale"));
+      py::arg("scale"),
+      py::arg("sequence_length") = -1,
+      py::arg("sink_tokens") = 0,
+      py::arg("recent_start") = 0);
 }

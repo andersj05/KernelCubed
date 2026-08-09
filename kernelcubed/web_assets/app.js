@@ -14,18 +14,42 @@ const elements = {
   time: document.querySelector("#time-value"),
   model: document.querySelector("#model-value"),
   backend: document.querySelector("#backend-value"),
+  runtime: document.querySelector("#runtime-value"),
   device: document.querySelector("#device-value"),
   custom: document.querySelector("#custom-value"),
   sdpa: document.querySelector("#sdpa-value"),
   context: document.querySelector("#context-label"),
+  emptyTitle: document.querySelector("#empty-title"),
+  emptyCopy: document.querySelector("#empty-copy"),
 };
 
 let ready = false;
 let generating = false;
 
-function setNotice(message = "") {
+function setNotice(message = "", tone = "error") {
   elements.notice.textContent = message;
   elements.notice.hidden = !message;
+  elements.notice.dataset.tone = tone;
+}
+
+function setEmptyState(title, copy) {
+  if (elements.emptyTitle) elements.emptyTitle.textContent = title;
+  if (elements.emptyCopy) elements.emptyCopy.textContent = copy;
+}
+
+function updateRuntimeStatus(status) {
+  const mode = status.inference_mode || "eager";
+  const warmup = Number(status.compile_warmup_seconds || 0);
+  const labels = {
+    warming: "Compiling static cache",
+    compiled: warmup > 0
+      ? `Compiled static cache - ${warmup.toFixed(1)}s warmup`
+      : "Compiled static cache",
+    "eager-fallback": "Eager fallback",
+    eager: "Eager",
+  };
+  elements.runtime.textContent = labels[mode] || mode;
+  elements.runtime.title = status.compile_fallback_error || "";
 }
 
 function updateSendState() {
@@ -151,6 +175,7 @@ async function sendMessage(message) {
 async function loadStatus() {
   try {
     const response = await fetch("/api/status", { cache: "no-store" });
+    if (!response.ok) throw new Error(`Status failed (${response.status})`);
     const status = await response.json();
     elements.backend.textContent = status.backend;
     elements.device.textContent = status.device;
@@ -159,22 +184,56 @@ async function loadStatus() {
     elements.model.textContent =
       status.model.split(/[\\/]/).filter(Boolean).pop() || status.model;
     elements.statusDot.className = `status-dot ${status.state}`;
+    updateRuntimeStatus(status);
+    ready = status.state === "ready";
+    updateSendState();
     if (status.state === "ready") {
-      ready = true;
-      elements.statusLabel.textContent = "Model ready";
-      setNotice();
-      updateSendState();
+      const compiled = status.inference_mode === "compiled";
+      const fallback = status.inference_mode === "eager-fallback";
+      elements.statusLabel.textContent = compiled
+        ? "Ready - compiled"
+        : fallback ? "Ready - fallback" : "Model ready";
+      setEmptyState(
+        "Ready when you are.",
+        compiled
+          ? "Chat with the compiled model and watch its throughput as it responds."
+          : "Chat with the model running on your machine and watch its throughput as it responds.",
+      );
+      if (fallback) {
+        setNotice(
+          "Compilation was unavailable, so inference is running in eager mode.",
+          "warning",
+        );
+      } else {
+        setNotice();
+      }
       elements.input.focus();
       return;
     }
     if (status.state === "error") {
+      ready = false;
+      updateSendState();
       elements.statusLabel.textContent = "Load failed";
+      setEmptyState("Model load failed.", "Check the error below, then restart the local server.");
       setNotice(status.error || "The model could not be loaded.");
       return;
     }
-    elements.statusLabel.textContent = "Loading model";
+    if (status.state === "warming") {
+      elements.statusLabel.textContent = "Compiling inference";
+      setEmptyState(
+        "Optimizing inference...",
+        "Compiling the static-cache decode path. The first startup may take about a minute.",
+      );
+      setNotice("The model is loaded; its optimized inference path is warming up.", "progress");
+    } else {
+      elements.statusLabel.textContent = "Loading model";
+      setEmptyState("Loading Qwen...", "Preparing the model and its inference runtime on your machine.");
+      setNotice();
+    }
     window.setTimeout(loadStatus, 750);
   } catch {
+    ready = false;
+    updateSendState();
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "Disconnected";
     setNotice(

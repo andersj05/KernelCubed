@@ -1,8 +1,16 @@
 import argparse
+from http.server import BaseHTTPRequestHandler
 import json
 import unittest
+from unittest.mock import patch
 
-from kernelcubed.web import ASSETS, ChatRuntime, build_parser, encode_event
+from kernelcubed.web import (
+    ASSETS,
+    ChatRuntime,
+    build_parser,
+    encode_event,
+    make_handler,
+)
 
 
 class WebTests(unittest.TestCase):
@@ -11,6 +19,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(args.host, "127.0.0.1")
         self.assertEqual(args.port, 7860)
         self.assertFalse(args.no_open)
+        self.assertEqual(args.attention_backend, "sdpa")
+        self.assertTrue(args.compile_model)
 
     def test_stream_event_is_compact_ndjson(self) -> None:
         encoded = encode_event({"type": "delta", "text": "hello"})
@@ -25,6 +35,17 @@ class WebTests(unittest.TestCase):
 
         for filename, _ in ASSETS.values():
             self.assertTrue((WEB_ROOT / filename).is_file(), filename)
+
+    def test_frontend_handles_compiled_runtime_status(self) -> None:
+        from kernelcubed.web import WEB_ROOT
+
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        javascript = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn('id="runtime-value"', html)
+        self.assertIn("status.inference_mode", javascript)
+        self.assertIn('status.state === "warming"', javascript)
+        self.assertIn("status.compile_fallback_error", javascript)
 
     def test_reset_restores_only_system_prompt(self) -> None:
         args = argparse.Namespace(
@@ -46,6 +67,35 @@ class WebTests(unittest.TestCase):
             [{"role": "system", "content": "Be concise."}],
         )
 
+
+    def test_load_publishes_model_and_tokenizer(self) -> None:
+        args = build_parser().parse_args(["--device", "cpu"])
+        model = object()
+        tokenizer = object()
+        runtime = ChatRuntime(args)
+
+        with patch(
+            "kernelcubed.web.load_model_and_tokenizer",
+            return_value=(model, tokenizer),
+        ):
+            runtime.load()
+
+        self.assertEqual(runtime.state, "ready")
+        self.assertIs(runtime.model, model)
+        self.assertIs(runtime.tokenizer, tokenizer)
+        self.assertEqual(runtime.device_name, "cpu")
+        status = runtime.status()
+        self.assertTrue(status["compile_requested"])
+        self.assertEqual(status["inference_mode"], "eager-fallback")
+        self.assertIsNotNone(status["compile_fallback_error"])
+
+    def test_make_handler_returns_request_handler_type(self) -> None:
+        args = build_parser().parse_args(["--device", "cpu"])
+        runtime = ChatRuntime(args)
+
+        handler_type = make_handler(runtime)
+
+        self.assertTrue(issubclass(handler_type, BaseHTTPRequestHandler))
 
 if __name__ == "__main__":
     unittest.main()

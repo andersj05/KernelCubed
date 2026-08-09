@@ -111,7 +111,7 @@ def load_decode_extension(verbose: bool = False) -> ModuleType:
     from torch.utils.cpp_extension import load
 
     return load(
-        name="kernelcubed_qwen_decode_v1",
+        name="kernelcubed_qwen_decode_v2",
         sources=[
             str(SOURCE_DIRECTORY / "decode_attention.cpp"),
             str(SOURCE_DIRECTORY / "decode_attention.cu"),
@@ -123,16 +123,112 @@ def load_decode_extension(verbose: bool = False) -> ModuleType:
     )
 
 
+@torch.library.custom_op(
+    "kernelcubed::decode_attention_cuda",
+    mutates_args={"workspace"},
+    device_types="cuda",
+)
+def _decode_attention_cuda_op(
+    query: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    workspace: torch.Tensor,
+    scale: float,
+    sequence_length: int,
+    sink_tokens: int,
+    recent_start: int,
+) -> torch.Tensor:
+    return load_decode_extension().decode_attention(
+        query,
+        key_cache,
+        value_cache,
+        workspace,
+        scale,
+        sequence_length,
+        sink_tokens,
+        recent_start,
+    )
+
+
+@_decode_attention_cuda_op.register_fake
+def _decode_attention_cuda_fake(
+    query: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    workspace: torch.Tensor,
+    scale: float,
+    sequence_length: int,
+    sink_tokens: int,
+    recent_start: int,
+) -> torch.Tensor:
+    return torch.empty_like(query)
+
+
 def decode_attention(
     query: torch.Tensor,
     key_cache: torch.Tensor,
     value_cache: torch.Tensor,
     scale: float | None = None,
+    *,
+    workspace: torch.Tensor | None = None,
 ) -> torch.Tensor:
     validate_decode_inputs(query, key_cache, value_cache)
-    extension = load_decode_extension()
     resolved_scale = scale if scale is not None else 128.0**-0.5
-    workspace = get_decode_workspace(query)
-    return extension.decode_attention(
-        query, key_cache, value_cache, workspace, resolved_scale
+    resolved_workspace = (
+        workspace if workspace is not None else get_decode_workspace(query)
+    )
+    return _decode_attention_cuda_op(
+        query,
+        key_cache,
+        value_cache,
+        resolved_workspace,
+        resolved_scale,
+        key_cache.shape[0],
+        0,
+        0,
+    )
+
+
+def decode_attention_ring(
+    query: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    *,
+    sequence_length: int,
+    sink_tokens: int,
+    recent_start: int,
+    scale: float | None = None,
+    workspace: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Decode directly from a sink-prefix plus circular recent-token cache."""
+    validate_decode_inputs(query, key_cache, value_cache)
+    physical_capacity = key_cache.shape[0]
+    if not 1 <= sequence_length <= physical_capacity:
+        raise ValueError(
+            "sequence_length must fit inside the physical KV cache"
+        )
+    if not 0 <= sink_tokens <= sequence_length:
+        raise ValueError("sink_tokens must fit inside sequence_length")
+    recent_capacity = physical_capacity - sink_tokens
+    if recent_capacity == 0:
+        if recent_start != 0:
+            raise ValueError("recent_start must be zero without recent tokens")
+    elif not 0 <= recent_start < recent_capacity:
+        raise ValueError(
+            "recent_start must fit inside the recent cache capacity"
+        )
+
+    resolved_scale = scale if scale is not None else 128.0**-0.5
+    resolved_workspace = (
+        workspace if workspace is not None else get_decode_workspace(query)
+    )
+    return _decode_attention_cuda_op(
+        query,
+        key_cache,
+        value_cache,
+        resolved_workspace,
+        resolved_scale,
+        sequence_length,
+        sink_tokens,
+        recent_start,
     )

@@ -3,6 +3,11 @@
 Reproducible attention-backend benchmarks for the unmodified Qwen3-0.6B
 architecture.
 
+Development of an opt-in hybrid exact-window plus compressed-memory path is
+tracked in [the hybrid attention design](docs/hybrid-attention.md). That path
+is intentionally classified as an architecture experiment, not an
+output-equivalent kernel optimization.
+
 The first benchmark compares:
 
 - PyTorch scaled dot-product attention (SDPA)
@@ -157,6 +162,75 @@ incremental allocation per invocation at every tested length, compared with
 workspace itself occupies about 0.51 MiB per CUDA stream and can be released
 with `clear_decode_workspaces()`.
 
+## Hybrid window and compressed-memory prototype
+
+The opt-in hybrid path keeps an exact recent window and updates FP32 linear
+memory banks when tokens are evicted. Its CUDA implementation provides
+BF16/FP16 eviction updates, a fixed-capacity exact KV ring, a preallocated
+log-structured bank pool for model caches, and a two-stage split-bank read
+that fuses the final age/memory-gated mix. Decode and memory primitives are
+registered as PyTorch custom operators with fake implementations, so native
+calls remain inside full torch.compile graphs. Unsupported geometries retain
+the PyTorch reference implementation.
+
+Run the isolated per-layer benchmark with:
+
+```bash
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.hybrid_benchmark \
+  --history-lengths 32768,8192,2048 \
+  --window-tokens 2048 --warmup 100 --repeats 300 \
+  --output results/hybrid-window-2048-rtx4070.json
+```
+
+The recorded RTX 4070 Laptop BF16 checkpoint measured:
+
+| History | Full attention | Complete hybrid step | Speedup | Memory reduction |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 0.1137 ms | 0.1669 ms | 0.68x | 0.94x |
+| 8,192 | 0.1479 ms | 0.1490 ms | 0.99x | 3.76x |
+| 32,768 | 0.5734 ms | 0.1106 ms | 5.19x | 15.05x |
+
+The complete hybrid step includes one eviction update, exact attention over
+2,048 tokens, compressed-memory read, and gated mixing. A later native
+tiered-memory pass measured 8.28x to 36.08x faster bank reads and brought a
+512-token Qwen3-0.6B hybrid decode from 154.53 to 73.10 ms/token, versus 67.48
+ms/token for full SDPA in the adjacent control. See
+[the parallel tiered-memory report](docs/parallel-tiered-memory.md).
+
+This establishes a
+kernel and memory-scaling baseline only. The 0.5 gate and representative state
+values are not a model-quality result; Qwen integration must keep this path
+disabled until gates are distilled and perplexity/retrieval regressions pass.
+
+The opt-in Transformers integration now replaces full `DynamicCache` storage
+for batch-one Qwen generation. The request-time allocator sizes the exact
+window from free VRAM and reserves the complete logarithmic bank hierarchy for
+the model's maximum context. Initial prefill remains full causal attention;
+single-token decode then reads pinned/recent KV plus compressed age banks.
+Once the window is full, eviction and insertion overwrite one circular slot;
+the K/V allocation and decode workspace retain stable addresses. The custom
+operators and fixed buffers are graph-capture-ready, but automatic whole-model
+hybrid compilation remains disabled while Python still rotates the tiered
+bank hierarchy and changes its active-bank count at chunk boundaries.
+
+Distill the per-layer/head local-memory and age-level gates from the unmodified
+full-attention teacher:
+
+```bash
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.gate_distillation \
+  --model /home/base/ai/qwen3-0.6b/model \
+  --text-file training-sample.txt \
+  --window-tokens 128 --sink-tokens 4 \
+  --output artifacts/qwen-memory-age-gates.pt
+```
+
+The first all-layer real-model smoke reduced attention-output teacher loss by
+21.35% in ten steps; see
+`results/gate-distill-qwen3-0.6b-smoke.json`. It is a pipeline validation,
+not a model-quality checkpoint. Batch padding, beam search, and
+chunked/speculative decode remain intentionally unsupported.
+
+
 ## Terminal chat with custom decode
 
 The terminal runner keeps Qwen3-0.6B loaded between turns. Transformers SDPA
@@ -197,6 +271,16 @@ Use the same terminal program with pure PyTorch SDPA for an end-to-end control:
   --attention-backend sdpa
 ```
 
+Compile exact SDPA decode against a fixed-capacity static cache with:
+
+    /home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.chat \
+      --attention-backend sdpa --compile
+
+Compilation is a one-time startup cost for the persistent process. If the
+requested backend/device is unsupported, or warmup fails, the runner reports
+the reason and continues with eager dynamic-cache generation.
+
+
 Useful controls include `--max-context`, `--max-new-tokens`, `--dtype`,
 `--temperature`, `--top-p`, and `--thinking`. The custom path currently
 requires Qwen's head dimension 128, two query heads per KV head, batch size one,
@@ -211,6 +295,11 @@ Start the browser chat with one command:
 ./run-ui.sh
 ```
 
+The web server defaults to exact SDPA with --compile: it allocates the static
+cache at --max-context, compiles two decode steps during startup, and reports
+warming, compiled, or eager-fallback through its status API. Use --no-compile
+when startup latency matters more than steady-state speed.
+
 The server opens `http://127.0.0.1:7860` automatically, loads the same local
 Qwen checkpoint as the terminal chat, streams each response, and shows live
 output tokens per second. The completed response also reports output tokens,
@@ -221,7 +310,7 @@ All terminal-chat model controls work here too. For example, run a pure SDPA
 comparison without opening the browser automatically:
 
 ```bash
-./run-ui.sh --attention-backend sdpa --no-open
+./run-ui.sh --no-compile --no-open
 ```
 
 ## SWE-bench Mini
@@ -281,7 +370,8 @@ If Docker reports a socket permission error, add the current user to the
 
 ## Tests
 
-The unit tests run on CPU and do not require optional GPU backends:
+The suite covers CPU fallbacks and CUDA kernels; CUDA tests skip when no GPU
+is available:
 
 ```bash
 python -m unittest discover -s tests -v
