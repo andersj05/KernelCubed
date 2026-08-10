@@ -15,5 +15,8 @@ results/*.json
 !results/decode-workspace-rtx4070-cu130.json
 !results/hybrid-window-2048-rtx4070.json
 !results/gate-distill-qwen3-0.6b-smoke.json
+!results/session-prefix-reuse-rtx4070.json
+!results/session-prefix-reuse-3500-rtx4070.json
+!results/session-prefix-reuse-3500-compiled-rtx4070.json
 benchmarks/swebench-mini/tasks.jsonl
 results/swebench-mini/

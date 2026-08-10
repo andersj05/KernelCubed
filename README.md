@@ -306,6 +306,13 @@ output tokens per second. The completed response also reports output tokens,
 elapsed time, custom decode calls, and SDPA fallback calls. Conversation state
 stays in memory until the UI is reset or the process stops.
 
+Multi-turn requests retain their KV cache. Each new complete prompt is matched
+against the cached token stream, safely cropped to the longest common prefix,
+and prefills only the changed suffix. The UI reports reused and newly prefetched
+prompt tokens. The token-level API intentionally leaves messages, tools, source
+provenance, and scheduling to an external orchestration layer; see
+[the session-native inference guide](docs/session-inference.md).
+
 All terminal-chat model controls work here too. For example, run a pure SDPA
 comparison without opening the browser automatically:
 

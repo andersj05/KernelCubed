@@ -1,0 +1,44 @@
+{
+  "timestamp_utc": "2026-08-10T01:22:15.171741+00:00",
+  "model": "/home/base/ai/qwen3-0.6b/model",
+  "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "torch_version": "2.11.0+cu130",
+  "inference_mode": "eager",
+  "compile_warmup_seconds": 0.0,
+  "prefix_tokens": 3500,
+  "suffix_tokens": 256,
+  "output_tokens": 8,
+  "first_turn_seconds": 0.6671007930003725,
+  "repeats": 5,
+  "followup_prompt_tokens": 3764,
+  "reused_prompt_tokens": 3507,
+  "cached_prefill_tokens": 257,
+  "cached_seconds": 0.5001219880000463,
+  "cold_seconds": 0.7018421420002596,
+  "speedup_vs_cold": 1.4033419022564444,
+  "outputs_match": true,
+  "samples": {
+    "first_turn_seconds": [
+      2.4046987760002594,
+      0.6629213759997583,
+      0.6671007930003725,
+      0.7026592990000609,
+      0.6550881869998193
+    ],
+    "cached_seconds": [
+      0.5837702389999322,
+      0.4715351559998453,
+      0.5314753420002489,
+      0.5001219880000463,
+      0.463572595000187
+    ],
+    "cold_seconds": [
+      0.6815077250003014,
+      0.7018421420002596,
+      0.7044447700000092,
+      0.6757008570002654,
+      0.7140591570000652
+    ]
+  }
+}
