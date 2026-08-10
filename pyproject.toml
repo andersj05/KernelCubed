@@ -26,6 +26,7 @@ kernelcubed-session-bench = "kernelcubed.session_benchmark:main"
 kernelcubed-distill-gates = "kernelcubed.gate_distillation:main"
 kernelcubed-swe = "kernelcubed.swebench:main"
 kernelcubed-agent-eval = "kernelcubed.agent_eval:main"
+kernelcubed-continuous-bench = "kernelcubed.continuous_benchmark:main"
 
 kernelcubed-inference-bench = "kernelcubed.inference_benchmark:main"
 kernelcubed-chat = "kernelcubed.chat:main"
