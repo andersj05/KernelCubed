@@ -12,6 +12,9 @@ class FakeCache:
 
     def get_seq_length(self) -> int:
         return self.length
+    def crop(self, max_length: int) -> None:
+        self.length = min(self.length, max_length)
+
 
 
 @dataclass
@@ -102,15 +105,32 @@ class InferenceSessionTests(unittest.TestCase):
         session.generate([1, 2, 3], max_new_tokens=2, pad_token_id=0)
 
         outcome = session.generate(
-            [1, 9],
+            [9, 1],
             max_new_tokens=2,
             pad_token_id=0,
         )
 
         self.assertEqual(outcome.reused_prompt_tokens, 0)
-        self.assertEqual(model.calls[1]["input_ids"], [[1, 9]])
+        self.assertEqual(model.calls[1]["input_ids"], [[9, 1]])
         self.assertNotIn("past_key_values", model.calls[1])
         self.assertEqual(model.calls[1]["cache_implementation"], "static")
+
+    def test_chat_template_difference_crops_to_common_prefix(self) -> None:
+        model = FakeModel()
+        session = self.make_session(model)
+        session.generate([1, 2, 3], max_new_tokens=2, pad_token_id=0)
+
+        outcome = session.generate(
+            [1, 2, 3, 99, 4],
+            max_new_tokens=2,
+            pad_token_id=0,
+        )
+
+        self.assertEqual(outcome.reused_prompt_tokens, 3)
+        self.assertEqual(model.calls[1]["input_ids"], [[99, 4]])
+        cache = model.calls[1]["past_key_values"]
+        self.assertIsInstance(cache, FakeCache)
+        self.assertEqual(cache.length, 3)
 
     def test_failed_generation_discards_mutated_cache(self) -> None:
         model = FakeModel()

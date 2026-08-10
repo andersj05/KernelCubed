@@ -70,11 +70,12 @@ class InferenceSession:
         self.cache_options = dict(cache_options or {})
         self._past_key_values: Any | None = None
         self._cached_prefix_ids: tuple[int, ...] = ()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     @property
     def cached_tokens(self) -> int:
-        return len(self._cached_prefix_ids)
+        with self._lock:
+            return len(self._cached_prefix_ids)
 
     def reset(self) -> None:
         with self._lock:
@@ -85,11 +86,20 @@ class InferenceSession:
         self._cached_prefix_ids = ()
 
     def reusable_prefix_length(self, prompt_ids: Sequence[int]) -> int:
-        prompt = tuple(prompt_ids)
-        cached = self._cached_prefix_ids
-        if cached and len(cached) < len(prompt) and prompt[: len(cached)] == cached:
-            return len(cached)
-        return 0
+        with self._lock:
+            prompt = tuple(prompt_ids)
+            cached = self._cached_prefix_ids
+            common = 0
+            for cached_token, prompt_token in zip(cached, prompt):
+                if cached_token != prompt_token:
+                    break
+                common += 1
+            if common == 0 or common >= len(prompt):
+                return 0
+            if common == len(cached):
+                return common
+            crop = getattr(self._past_key_values, "crop", None)
+            return common if callable(crop) else 0
 
     def generate(
         self,
@@ -133,6 +143,9 @@ class InferenceSession:
         reused = self.reusable_prefix_length(prompt)
         if reused == 0:
             self._reset_unlocked()
+        elif reused < len(self._cached_prefix_ids):
+            self._past_key_values.crop(reused)
+            self._cached_prefix_ids = self._cached_prefix_ids[:reused]
         uncached_ids = prompt[reused:]
         input_ids = torch.tensor(
             [uncached_ids],

@@ -26,6 +26,7 @@ from .chat import (
     sampling_options,
 )
 from .transformers_backend import get_attention_stats, reset_attention_stats
+from .session import GenerationOutcome, InferenceSession
 
 
 WEB_ROOT = Path(__file__).with_name("web_assets")
@@ -61,6 +62,7 @@ class ChatRuntime:
         self.args = args
         self.model: Any | None = None
         self.tokenizer: Any | None = None
+        self.session: InferenceSession | None = None
         self.messages = initial_messages(args.system_prompt)
         self.state = "loading"
         self.inference = InferenceRuntime.from_args(args)
@@ -100,6 +102,12 @@ class ChatRuntime:
             )
 
         with self._state_lock:
+            self.session = InferenceSession(
+                model,
+                device=self.args.device,
+                max_context=self.args.max_context,
+                cache_options=self.inference.generation_options(),
+            )
             self.state = "ready"
 
     def status(self) -> dict[str, Any]:
@@ -118,6 +126,9 @@ class ChatRuntime:
                 "compile_requested": self.inference.requested_compile,
                 "compile_warmup_seconds": self.inference.warmup_seconds,
                 "compile_fallback_error": self.inference.fallback_error,
+                "cached_prompt_tokens": (
+                    self.session.cached_tokens if self.session is not None else 0
+                ),
             }
 
     def reset(self) -> bool:
@@ -125,6 +136,8 @@ class ChatRuntime:
             return False
         try:
             self.messages = initial_messages(self.args.system_prompt)
+            if self.session is not None:
+                self.session.reset()
             return True
         finally:
             self._generation_lock.release()
@@ -138,7 +151,12 @@ class ChatRuntime:
             self._generation_lock.release()
 
     def _stream_reply_locked(self, user_text: str) -> Iterator[dict[str, Any]]:
-        if self.state != "ready" or self.model is None or self.tokenizer is None:
+        if (
+            self.state != "ready"
+            or self.model is None
+            or self.tokenizer is None
+            or self.session is None
+        ):
             raise RuntimeError("The model is not ready yet.")
 
         from transformers import TextIteratorStreamer
@@ -175,22 +193,24 @@ class ChatRuntime:
             raise
 
         device = torch.device(self.args.device)
-        input_ids = torch.tensor([prompt_ids], dtype=torch.long, device=device)
-        attention_mask = torch.ones_like(input_ids)
         streamer = CountingStreamer(
             self.tokenizer,
             skip_prompt=True,
             skip_special_tokens=True,
         )
-        options = {
-            "max_new_tokens": self.args.max_new_tokens,
-            "use_cache": True,
-            "pad_token_id": self.tokenizer.eos_token_id,
-            "streamer": streamer,
+        pad_token_id = self.tokenizer.eos_token_id
+        if pad_token_id is None:
+            pad_token_id = self.tokenizer.bos_token_id
+        if pad_token_id is None:
+            self.messages.pop()
+            raise ValueError("tokenizer has no EOS or BOS token for generation")
+        generation_options = {
             **sampling_options(self.args.temperature, self.args.top_p),
         }
-        options.update(self.inference.generation_options())
+        if self.tokenizer.eos_token_id is not None:
+            generation_options["eos_token_id"] = self.tokenizer.eos_token_id
         result: dict[str, Any] = {}
+        reusable_prompt_tokens = self.session.reusable_prefix_length(prompt_ids)
 
         reset_attention_stats()
         if device.type == "cuda":
@@ -200,10 +220,12 @@ class ChatRuntime:
         def generate() -> None:
             try:
                 with torch.inference_mode():
-                    result["generated"] = runtime.model.generate(
-                        input_ids=input_ids,
-                        attention_mask=attention_mask,
-                        **options,
+                    result["outcome"] = runtime.session.generate(
+                        prompt_ids,
+                        max_new_tokens=self.args.max_new_tokens,
+                        pad_token_id=pad_token_id,
+                        generation_options=generation_options,
+                        streamer=streamer,
                     )
                 if device.type == "cuda":
                     torch.cuda.synchronize(device)
@@ -214,7 +236,12 @@ class ChatRuntime:
         worker = threading.Thread(target=generate, daemon=True)
         worker.start()
         chunks: list[str] = []
-        yield {"type": "start", "prompt_tokens": prompt_length}
+        yield {
+            "type": "start",
+            "prompt_tokens": prompt_length,
+            "reused_prompt_tokens": reusable_prompt_tokens,
+            "prefill_tokens": prompt_length - reusable_prompt_tokens,
+        }
         for chunk in streamer:
             chunks.append(chunk)
             elapsed = max(time.perf_counter() - started, 0.000001)
@@ -232,8 +259,8 @@ class ChatRuntime:
             self.messages.pop()
             raise result["error"]
 
-        generated = result["generated"]
-        output_tokens = int(generated[0, prompt_length:].numel())
+        outcome: GenerationOutcome = result["outcome"]
+        output_tokens = outcome.output_tokens
         text = "".join(chunks).strip()
         stats = get_attention_stats()
         self.messages.append({"role": "assistant", "content": text})
@@ -246,6 +273,10 @@ class ChatRuntime:
             "tokens_per_second": output_tokens / elapsed,
             "custom_decode_calls": stats.custom_decode_calls,
             "sdpa_fallback_calls": stats.sdpa_fallback_calls,
+            "reused_prompt_tokens": outcome.reused_prompt_tokens,
+            "prefill_tokens": outcome.prefill_tokens,
+            "cached_tokens": outcome.cached_tokens,
+            "finish_reason": outcome.finish_reason,
         }
 
 
