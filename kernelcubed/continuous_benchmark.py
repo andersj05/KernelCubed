@@ -246,7 +246,9 @@ def _gpu_metadata() -> dict[str, Any]:
                 {
                     "uuid": uuid,
                     "driver_version": driver,
-                    "power_limit_watts": float(power),
+                    "power_limit_watts": (
+                        None if power in {"", "N/A", "[N/A]"} else float(power)
+                    ),
                     "used_memory_bytes_at_engine_ready": int(float(used_mib) * 2**20),
                     "free_memory_bytes_at_engine_ready": int(float(free_mib) * 2**20),
                     "nvidia_smi_total_memory_bytes": int(float(total_mib) * 2**20),

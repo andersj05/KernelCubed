@@ -162,6 +162,7 @@ class VLLMRuntimeConstructionTests(unittest.TestCase):
         self.assertEqual(options["mamba_ssm_cache_dtype"], "float32")
         self.assertEqual(options["mamba_cache_mode"], "none")
         self.assertFalse(options["enforce_eager"])
+        self.assertFalse(options["disable_log_stats"])
 
     def test_from_model_uses_bounded_8gb_defaults(self) -> None:
         dependencies = VLLMDependencies(

@@ -8,9 +8,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import patch
 
 from kernelcubed.continuous_benchmark import (
     BenchmarkConfig,
+    _gpu_metadata,
     build_parser,
     build_prompt_variants,
     config_from_args,
@@ -195,6 +197,26 @@ def make_config(root: Path, **overrides) -> BenchmarkConfig:
 
 
 class ContinuousBenchmarkHelperTests(unittest.TestCase):
+    def test_gpu_metadata_keeps_memory_when_power_limit_is_unavailable(self) -> None:
+        fake_cuda = SimpleNamespace(
+            is_available=lambda: True,
+            get_device_properties=lambda index: SimpleNamespace(
+                name="Fake GPU", major=8, minor=9, total_memory=8_000
+            ),
+        )
+        query = SimpleNamespace(stdout="GPU-test, 999.1, [N/A], 1130, 6819, 8188\n")
+        with (
+            patch.dict("sys.modules", {"torch": SimpleNamespace(cuda=fake_cuda)}),
+            patch(
+                "kernelcubed.continuous_benchmark.subprocess.run", return_value=query
+            ),
+        ):
+            metadata = _gpu_metadata()
+
+        self.assertIsNone(metadata["power_limit_watts"])
+        self.assertEqual(metadata["used_memory_bytes_at_engine_ready"], 1130 * 2**20)
+        self.assertEqual(metadata["free_memory_bytes_at_engine_ready"], 6819 * 2**20)
+
     def test_prompt_variants_are_separately_tokenized_exact_and_distinct(self) -> None:
         texts, prompts = build_prompt_variants(
             FakeTokenizer(), prompt_tokens=9, count=4

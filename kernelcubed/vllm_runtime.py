@@ -276,7 +276,7 @@ class VLLMRuntime:
             mamba_ssm_cache_dtype="float32",
             mamba_cache_mode="none",
             enforce_eager=bool(enforce_eager),
-            disable_log_stats=True,
+            disable_log_stats=False,
         )
         engine = api.async_llm_type.from_engine_args(engine_args)
         return cls(
