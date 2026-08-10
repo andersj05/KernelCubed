@@ -16,6 +16,8 @@ const elements = {
   backend: document.querySelector("#backend-value"),
   runtime: document.querySelector("#runtime-value"),
   device: document.querySelector("#device-value"),
+  reuse: document.querySelector("#reuse-value"),
+  prefill: document.querySelector("#prefill-value"),
   custom: document.querySelector("#custom-value"),
   sdpa: document.querySelector("#sdpa-value"),
   context: document.querySelector("#context-label"),
@@ -103,6 +105,9 @@ function updateMetrics(event) {
   elements.tokens.textContent = tokens || "?";
   elements.time.textContent = seconds ? seconds.toFixed(2) : "?";
   if (event.type === "done") {
+    elements.reuse.textContent =
+      `${event.reused_prompt_tokens.toLocaleString()} / ${event.prompt_tokens.toLocaleString()}`;
+    elements.prefill.textContent = event.prefill_tokens.toLocaleString();
     elements.custom.textContent = event.custom_decode_calls.toLocaleString();
     elements.sdpa.textContent = event.sdpa_fallback_calls.toLocaleString();
   }

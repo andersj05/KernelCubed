@@ -11,6 +11,7 @@ from kernelcubed.web import (
     encode_event,
     make_handler,
 )
+from kernelcubed.session import InferenceSession
 
 
 class WebTests(unittest.TestCase):
@@ -43,6 +44,7 @@ class WebTests(unittest.TestCase):
         javascript = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
 
         self.assertIn('id="runtime-value"', html)
+        self.assertIn('id="reuse-value"', html)
         self.assertIn("status.inference_mode", javascript)
         self.assertIn('status.state === "warming"', javascript)
         self.assertIn("status.compile_fallback_error", javascript)
@@ -84,10 +86,12 @@ class WebTests(unittest.TestCase):
         self.assertIs(runtime.model, model)
         self.assertIs(runtime.tokenizer, tokenizer)
         self.assertEqual(runtime.device_name, "cpu")
+        self.assertIsInstance(runtime.session, InferenceSession)
         status = runtime.status()
         self.assertTrue(status["compile_requested"])
         self.assertEqual(status["inference_mode"], "eager-fallback")
         self.assertIsNotNone(status["compile_fallback_error"])
+        self.assertEqual(status["cached_prompt_tokens"], 0)
 
     def test_make_handler_returns_request_handler_type(self) -> None:
         args = build_parser().parse_args(["--device", "cpu"])
