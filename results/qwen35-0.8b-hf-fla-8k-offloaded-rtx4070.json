@@ -1,0 +1,253 @@
+{
+  "benchmark_source_sha256": "b4dff949c458e7a549b048ea31ec595adbea15668e389ee6e5928e94040bcd19",
+  "source_sha256": {
+    "kernelcubed/inference_benchmark.py": "b4dff949c458e7a549b048ea31ec595adbea15668e389ee6e5928e94040bcd19",
+    "kernelcubed/benchmark.py": "3ffbdc518eeed74f9981b54b00ac6dbc5377d0ac67014c22ae9a68e185fbf970",
+    "kernelcubed/chat.py": "21a67443faa854005079664c347434dae850fdc574b6b1d0ad3395ff5c34d9c1",
+    "kernelcubed/qwen35.py": "3fb1386c8ee2f4e6bd7208b7e895b0b39520d330bab7b6030324d442561bd28c"
+  },
+  "schema_version": 3,
+  "timestamp_utc": "2026-08-10T20:46:41.927286+00:00",
+  "command": [
+    "/home/base/KernelCubed/kernelcubed/inference_benchmark.py",
+    "--model",
+    "/home/base/ai/qwen3.5-0.8b",
+    "--qwen35-fast-path",
+    "auto",
+    "--cache-implementation",
+    "offloaded",
+    "--batch-sizes",
+    "2",
+    "--prompt-tokens",
+    "8192",
+    "--output-tokens",
+    "16",
+    "--max-context",
+    "32768",
+    "--warmups",
+    "1",
+    "--repeats",
+    "2",
+    "--output",
+    "results/qwen35-0.8b-hf-fla-8k-offloaded-rtx4070.json"
+  ],
+  "git": {
+    "commit": "71d26f2496957eacaa5c91b7dbffbcd6c2bcd7f6",
+    "dirty": true
+  },
+  "model": {
+    "path": "/home/base/ai/qwen3.5-0.8b",
+    "revision": "2fc06364715b967f1860aea9cf38778875588b17",
+    "class": "Qwen3_5ForCausalLM",
+    "config_class": "Qwen3_5TextConfig",
+    "spec": {
+      "model_type": "qwen3_5_text",
+      "num_hidden_layers": 24,
+      "num_full_attention_layers": 6,
+      "num_attention_heads": 8,
+      "num_key_value_heads": 2,
+      "head_dim": 256,
+      "max_position_embeddings": 262144,
+      "full_attention_kv_bytes_per_token_bf16": 12288
+    },
+    "hashes": {
+      "config.json": "b90b86f35c8e6925ef74ee04d0e758f0a845c83a42089ad82bbaa948de9b4204",
+      "tokenizer.json": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+      "tokenizer_config.json": "49e2b6e395f959f077f1e992b338919c0d4a9732fc6e613995e06557f843500c",
+      "model.safetensors.index.json": "d8a08838a613b025eb7952ed9db11696213e57e76a375661ef5c12f9dd5dcf4e",
+      "model.safetensors-00001-of-00001.safetensors": "04b1c301231dd422b8860db31311ab2721511346a32cb1e079c4c4e5f1fe4696"
+    },
+    "parameter_count": 752393024,
+    "parameter_bytes": 1504786048,
+    "load_seconds": 2.594041032003588,
+    "rss_before_load_bytes": 867381248,
+    "rss_after_load_bytes": 1099632640,
+    "gpu_allocated_after_load_bytes": 1529974784,
+    "gpu_reserved_after_load_bytes": 1604321280,
+    "gpu_peak_allocated_during_load_bytes": 1529974784
+  },
+  "runtime": {
+    "python": "3.12.3",
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "torch": "2.11.0+cu130",
+    "transformers": "5.14.1",
+    "flash_linear_attention": "0.5.2",
+    "causal_conv1d": "1.6.2.post1",
+    "vllm": "0.26.0",
+    "cuda_runtime": "13.0",
+    "dtype": "bfloat16",
+    "full_attention_backend": "sdpa",
+    "cache_implementation": "offloaded",
+    "compile": false,
+    "qwen35_fast_path_requested": "auto",
+    "qwen35_fast_path_effective": true,
+    "qwen35_dispatch": {
+      "linear_layer_count": 18,
+      "gated_norm": [
+        "fla.modules.fused_norm_gate.FusedRMSNormGated"
+      ],
+      "causal_conv1d_fn": [
+        "causal_conv1d.causal_conv1d_interface.causal_conv1d_fn"
+      ],
+      "causal_conv1d_update": [
+        "causal_conv1d.causal_conv1d_interface.causal_conv1d_update"
+      ],
+      "chunk_gated_delta_rule": [
+        "fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule"
+      ],
+      "recurrent_gated_delta_rule": [
+        "fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule"
+      ]
+    },
+    "allocator_state_between_runs": "warm",
+    "flash_linear_attention_available": true,
+    "causal_conv1d_available": true
+  },
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "compute_capability": "8.9",
+    "total_memory_bytes": 8585216000,
+    "uuid": "GPU-ae42e3da-a12a-9d16-3641-c0935e789ce4",
+    "driver_version": "591.44",
+    "power_limit_watts": null,
+    "temperature_c": 60,
+    "graphics_clock_mhz": 1980,
+    "memory_clock_mhz": 8000
+  },
+  "workload": {
+    "batch_sizes": [
+      2
+    ],
+    "prompt_tokens": 8192,
+    "output_tokens": 16,
+    "max_context": 32768,
+    "warmups": 1,
+    "repeats": 2,
+    "seed": 0,
+    "verify_serial": true,
+    "prompt_variants": [
+      "Financial research stream 0. Financial research requires dated primary sources, explicit units, reproducible calculations, and a clear separation between sourced facts and inference. ",
+      "Financial research stream 1. Financial research requires dated primary sources, explicit units, reproducible calculations, and a clear separation between sourced facts and inference. "
+    ]
+  },
+  "batches": [
+    {
+      "batch_size": 2,
+      "estimated_full_attention_cache_bytes": 201695232,
+      "summary": {
+        "median_wall_seconds": 2.16116381601023,
+        "p95_wall_seconds": 2.2090330790102595,
+        "median_ttft_seconds": 1.0150664672851564,
+        "p95_ttft_seconds": 1.0156444030761718,
+        "median_itl_seconds": 0.06840417480468752,
+        "p95_itl_seconds": 0.08982401123046864,
+        "median_aggregate_output_tokens_per_second": 14.815810680059915,
+        "p95_gpu_peak_allocated_bytes": 2729448960,
+        "p95_gpu_peak_reserved_bytes": 3226678067
+      },
+      "repeat_consistency": {
+        "matches": true,
+        "reference_output_sha256": "e9ea5955b4df8b91bd573be5b9555b136a566b3ee20ef9eefa21caf6139e14a7",
+        "mismatched_repeats": [],
+        "mismatch_details": []
+      },
+      "serial_parity": {
+        "matches": true,
+        "mismatched_rows": [],
+        "mismatch_details": [],
+        "serial_output_sha256": [
+          "627173e508930a395ce16afe9801719a0c6fc540c5ffdd36e2394e61dd3a8cc0",
+          "627173e508930a395ce16afe9801719a0c6fc540c5ffdd36e2394e61dd3a8cc0"
+        ]
+      },
+      "samples": [
+        {
+          "wall_seconds": 2.1079757460101973,
+          "device_step_count": 16,
+          "ttft_seconds": 1.0157086181640624,
+          "inter_token_seconds": [
+            0.07034875488281256,
+            0.08094006347656246,
+            0.08123291015625012,
+            0.06813903808593746,
+            0.06371838378906247,
+            0.06907897949218755,
+            0.07204052734374988,
+            0.06289709472656257,
+            0.07011022949218737,
+            0.06455187988281264,
+            0.06384240722656243,
+            0.06218444824218761,
+            0.05912158203124984,
+            0.05944531250000007,
+            0.06246606445312497
+          ],
+          "aggregate_output_tokens_per_second": 15.180440316055325,
+          "aggregate_decode_tokens_per_second": 29.69950998708864,
+          "prefill_tokens_per_second": 16130.610400465828,
+          "gpu_peak_extra_allocated_bytes": 1190823424,
+          "gpu_peak_extra_reserved_bytes": 142606336,
+          "gpu_baseline_allocated_bytes": 1538625536,
+          "gpu_baseline_reserved_bytes": 2948595712,
+          "gpu_post_generation_allocated_bytes": 1612022272,
+          "gpu_post_generation_reserved_bytes": 3091202048,
+          "gpu_peak_allocated_bytes": 2729448960,
+          "gpu_peak_reserved_bytes": 3091202048,
+          "cache_tensor_bytes_by_device": {
+            "cuda:0": 73134080,
+            "cpu": 168079360
+          },
+          "rss_before_bytes": 2349273088,
+          "rss_after_bytes": 2349273088,
+          "process_peak_rss_bytes": 2603982848,
+          "output_sha256": "e9ea5955b4df8b91bd573be5b9555b136a566b3ee20ef9eefa21caf6139e14a7"
+        },
+        {
+          "wall_seconds": 2.214351886010263,
+          "device_step_count": 16,
+          "ttft_seconds": 1.01442431640625,
+          "inter_token_seconds": [
+            0.08127282714843731,
+            0.11259387207031257,
+            0.07027001953125,
+            0.06418945312500002,
+            0.07095800781250006,
+            0.06842980957031242,
+            0.07337060546874996,
+            0.09682043457031253,
+            0.06295947265625013,
+            0.08057348632812489,
+            0.06837854003906263,
+            0.06452539062499985,
+            0.07556604003906275,
+            0.06001049804687497,
+            0.06373999023437493
+          ],
+          "aggregate_output_tokens_per_second": 14.451181044064505,
+          "aggregate_decode_tokens_per_second": 26.938241319552915,
+          "prefill_tokens_per_second": 16151.032398397912,
+          "gpu_peak_extra_allocated_bytes": 1190823424,
+          "gpu_peak_extra_reserved_bytes": 142606336,
+          "gpu_baseline_allocated_bytes": 1538625536,
+          "gpu_baseline_reserved_bytes": 3091202048,
+          "gpu_post_generation_allocated_bytes": 1612022272,
+          "gpu_post_generation_reserved_bytes": 3233808384,
+          "gpu_peak_allocated_bytes": 2729448960,
+          "gpu_peak_reserved_bytes": 3233808384,
+          "cache_tensor_bytes_by_device": {
+            "cuda:0": 73134080,
+            "cpu": 168079360
+          },
+          "rss_before_bytes": 2349404160,
+          "rss_after_bytes": 2349404160,
+          "process_peak_rss_bytes": 2603982848,
+          "output_sha256": "e9ea5955b4df8b91bd573be5b9555b136a566b3ee20ef9eefa21caf6139e14a7"
+        }
+      ]
+    }
+  ],
+  "repeat_consistency_passed": true,
+  "serial_parity_passed": true,
+  "acceptance_passed": true,
+  "completed_utc": "2026-08-10T20:46:57.718029+00:00"
+}

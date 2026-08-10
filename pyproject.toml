@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "kernelcubed"
 version = "0.1.0"
-description = "Attention backend benchmarks for Qwen3-0.6B"
+description = "Inference and attention prototypes for Qwen3-family models"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
@@ -25,6 +25,7 @@ kernelcubed-session-bench = "kernelcubed.session_benchmark:main"
 kernelcubed-distill-gates = "kernelcubed.gate_distillation:main"
 kernelcubed-swe = "kernelcubed.swebench:main"
 
+kernelcubed-inference-bench = "kernelcubed.inference_benchmark:main"
 kernelcubed-chat = "kernelcubed.chat:main"
 kernelcubed-web = "kernelcubed.web:main"
 [tool.setuptools.packages.find]

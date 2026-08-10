@@ -18,10 +18,7 @@ from typing import Callable, Iterable, Protocol
 import torch
 import torch.nn.functional as F
 
-
-DEFAULT_MODEL_PATH = Path(
-    os.environ.get("QWEN_MODEL_PATH", "../ai/qwen3-0.6b/model")
-)
+DEFAULT_MODEL_PATH = Path(os.environ.get("QWEN_MODEL_PATH", "../ai/qwen3-0.6b/model"))
 
 
 def configure_cuda_home() -> Path | None:
@@ -57,22 +54,45 @@ class ModelSpec:
     num_key_value_heads: int
     head_dim: int
     max_position_embeddings: int
+    layer_types: tuple[str, ...] = ()
+
+    @property
+    def num_full_attention_layers(self) -> int:
+        if not self.layer_types:
+            return self.num_hidden_layers
+        return sum(layer_type == "full_attention" for layer_type in self.layer_types)
+
+    def kv_bytes_per_token(self, dtype_bytes: int = 2) -> int:
+        if dtype_bytes < 1:
+            raise ValueError("dtype_bytes must be positive")
+        return (
+            self.num_full_attention_layers
+            * 2
+            * self.num_key_value_heads
+            * self.head_dim
+            * dtype_bytes
+        )
 
     @classmethod
     def from_config(cls, path: Path) -> "ModelSpec":
         config_path = path if path.name == "config.json" else path / "config.json"
         with config_path.open("r", encoding="utf-8") as handle:
-            config = json.load(handle)
+            root_config = json.load(handle)
 
+        config = root_config.get("text_config", root_config)
         hidden_size = int(config["hidden_size"])
         query_heads = int(config["num_attention_heads"])
+        layer_types = tuple(str(value) for value in config.get("layer_types", ()))
         return cls(
-            model_type=str(config.get("model_type", "unknown")),
+            model_type=str(
+                config.get("model_type", root_config.get("model_type", "unknown"))
+            ),
             num_hidden_layers=int(config["num_hidden_layers"]),
             num_attention_heads=query_heads,
             num_key_value_heads=int(config.get("num_key_value_heads", query_heads)),
             head_dim=int(config.get("head_dim", hidden_size // query_heads)),
             max_position_embeddings=int(config["max_position_embeddings"]),
+            layer_types=layer_types,
         )
 
     def validate(self) -> None:
@@ -80,6 +100,10 @@ class ModelSpec:
             raise ValueError(
                 "num_attention_heads must be divisible by num_key_value_heads"
             )
+        if self.layer_types and len(self.layer_types) != self.num_hidden_layers:
+            raise ValueError("layer_types must describe every hidden layer")
+        if self.num_full_attention_layers < 1:
+            raise ValueError("model must contain at least one full-attention layer")
 
 
 @dataclass(frozen=True)
@@ -261,6 +285,7 @@ class KernelCubedCudaBackend:
             raise ValueError("kernelcubed-cuda currently supports decode only")
         assert self._function is not None
         return self._function(q, k, v)
+
 
 BACKEND_FACTORIES: dict[str, Callable[[], Backend]] = {
     "sdpa": SdpaBackend,
@@ -508,9 +533,7 @@ def package_version(distribution: str) -> str | None:
         return None
 
 
-def environment_metadata(
-    device: torch.device, dtype: torch.dtype
-) -> dict[str, object]:
+def environment_metadata(device: torch.device, dtype: torch.dtype) -> dict[str, object]:
     metadata: dict[str, object] = {
         "python": platform.python_version(),
         "platform": platform.platform(),
@@ -527,9 +550,7 @@ def environment_metadata(
         metadata.update(
             {
                 "gpu": torch.cuda.get_device_name(device),
-                "compute_capability": list(
-                    torch.cuda.get_device_capability(device)
-                ),
+                "compute_capability": list(torch.cuda.get_device_capability(device)),
                 "cuda_runtime": torch.version.cuda,
                 "cuda_home": os.environ.get("CUDA_HOME"),
             }
@@ -574,9 +595,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.warmup < 0 or args.repeats < 1:
-        raise SystemExit(
-            "--warmup must be non-negative and --repeats must be positive"
-        )
+        raise SystemExit("--warmup must be non-negative and --repeats must be positive")
     unknown = sorted(set(args.backends) - BACKEND_FACTORIES.keys())
     if unknown:
         raise SystemExit(f"unknown backend(s): {', '.join(unknown)}")
@@ -637,9 +656,7 @@ def main(argv: list[str] | None = None) -> int:
             "repeats": args.repeats,
             "results": [asdict(result) for result in results],
         }
-        args.output.write_text(
-            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-        )
+        args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         print(f"\nWrote {args.output}")
 
     return 1 if any(result.status == "ERROR" for result in results) else 0

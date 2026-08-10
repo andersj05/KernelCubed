@@ -39,10 +39,40 @@ class BenchmarkTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            (path / "config.json").write_text(
-                json.dumps(config), encoding="utf-8"
-            )
+            (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
             self.assertEqual(ModelSpec.from_config(path), self.spec)
+
+    def test_model_spec_reads_nested_qwen35_text_config(self) -> None:
+        layer_types = (
+            "linear_attention",
+            "linear_attention",
+            "linear_attention",
+            "full_attention",
+        ) * 6
+        config = {
+            "model_type": "qwen3_5",
+            "text_config": {
+                "model_type": "qwen3_5_text",
+                "hidden_size": 1024,
+                "num_hidden_layers": 24,
+                "num_attention_heads": 8,
+                "num_key_value_heads": 2,
+                "head_dim": 256,
+                "max_position_embeddings": 262144,
+                "layer_types": layer_types,
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+            spec = ModelSpec.from_config(path)
+
+        spec.validate()
+        self.assertEqual(spec.model_type, "qwen3_5_text")
+        self.assertEqual(spec.num_hidden_layers, 24)
+        self.assertEqual(spec.num_full_attention_layers, 6)
+        self.assertEqual(spec.kv_bytes_per_token(), 12_288)
+        self.assertEqual(spec.layer_types, layer_types)
 
     def test_qkv_shapes_match_prefill_and_decode(self) -> None:
         cases = ((Case("prefill", 7), 7), (Case("decode", 7), 1))

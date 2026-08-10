@@ -1,5 +1,6 @@
-from dataclasses import dataclass
 import unittest
+from dataclasses import dataclass
+from types import SimpleNamespace
 
 import torch
 
@@ -45,6 +46,7 @@ class FakeModel:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
         self.fail = False
+        self.generation_config = SimpleNamespace(eos_token_id=None)
 
     def generate(self, *, input_ids, attention_mask, **options):
         self.calls.append(
@@ -192,6 +194,131 @@ class InferenceSessionTests(unittest.TestCase):
             )
 
         self.assertEqual(model.calls, [])
+
+    def test_linear_attention_cache_is_not_reported_as_rewindable(self) -> None:
+        layer = SimpleNamespace(record_past=False, crop=lambda _: None)
+        cache = SimpleNamespace(layers=[layer])
+
+        self.assertFalse(supports_cache_crop(cache))
+
+    def test_generation_options_cannot_override_session_invariants(self) -> None:
+        model = FakeModel()
+        session = self.make_session(model)
+
+        for key, value in (
+            ("max_new_tokens", 30),
+            ("past_key_values", FakeCache(1)),
+            ("use_cache", False),
+            ("return_dict_in_generate", False),
+            ("cache_implementation", "dynamic"),
+            ("generation_config", SimpleNamespace(num_beams=2)),
+        ):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, key):
+                    session.generate(
+                        [1, 2, 3],
+                        max_new_tokens=2,
+                        pad_token_id=0,
+                        generation_options={key: value},
+                    )
+
+        self.assertEqual(model.calls, [])
+
+    def test_cache_options_cannot_override_session_invariants(self) -> None:
+        for key, value in (
+            ("max_new_tokens", 128),
+            ("num_beams", 2),
+            ("num_return_sequences", 2),
+        ):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, f"cache_options.*{key}"):
+                    InferenceSession(
+                        FakeModel(),
+                        device="cpu",
+                        max_context=64,
+                        cache_options={key: value},
+                    )
+
+    def test_generation_requires_one_returned_sequence(self) -> None:
+        model = FakeModel()
+        session = self.make_session(model)
+
+        with self.assertRaisesRegex(ValueError, "num_return_sequences=1"):
+            session.generate(
+                [1, 2, 3],
+                max_new_tokens=2,
+                pad_token_id=0,
+                generation_options={"num_return_sequences": 2},
+            )
+
+        with self.assertRaisesRegex(ValueError, "num_beams=1"):
+            session.generate(
+                [1, 2, 3],
+                max_new_tokens=2,
+                pad_token_id=0,
+                generation_options={"num_beams": 2},
+            )
+
+    def test_model_generation_config_must_be_single_sequence(self) -> None:
+        model = FakeModel()
+        model.generation_config.num_beams = 2
+        session = self.make_session(model)
+
+        with self.assertRaisesRegex(ValueError, "effective num_beams=1"):
+            session.generate(
+                [1, 2, 3],
+                max_new_tokens=2,
+                pad_token_id=0,
+            )
+        self.assertEqual(model.calls, [])
+
+        outcome = session.generate(
+            [1, 2, 3],
+            max_new_tokens=2,
+            pad_token_id=0,
+            generation_options={"num_beams": 1},
+        )
+        self.assertEqual(outcome.output_ids, (90, 91))
+
+    def test_finish_reason_uses_model_generation_eos(self) -> None:
+        model = FakeModel()
+        model.generation_config.eos_token_id = [91, 92]
+        session = self.make_session(model)
+
+        outcome = session.generate(
+            [1, 2, 3],
+            max_new_tokens=2,
+            pad_token_id=0,
+        )
+
+        self.assertEqual(outcome.finish_reason, "stop")
+
+    def test_explicit_none_disables_model_eos_for_finish_reason(self) -> None:
+        model = FakeModel()
+        model.generation_config.eos_token_id = 91
+        session = self.make_session(model)
+
+        outcome = session.generate(
+            [1, 2, 3],
+            max_new_tokens=2,
+            pad_token_id=0,
+            generation_options={"eos_token_id": None},
+        )
+
+        self.assertIsNone(model.calls[0]["eos_token_id"])
+        self.assertEqual(outcome.finish_reason, "length")
+
+    def test_non_eos_early_stop_is_not_reported_as_length(self) -> None:
+        model = FakeModel()
+        session = self.make_session(model)
+
+        outcome = session.generate(
+            [1, 2, 3],
+            max_new_tokens=3,
+            pad_token_id=0,
+        )
+
+        self.assertEqual(outcome.finish_reason, "stop")
 
 
 if __name__ == "__main__":

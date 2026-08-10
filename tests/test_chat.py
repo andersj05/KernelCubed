@@ -1,18 +1,21 @@
 import unittest
+from dataclasses import replace
 
 import torch
 
+from kernelcubed.benchmark import ModelSpec
 from kernelcubed.chat import (
     GenerationReport,
     InferenceRuntime,
     build_parser,
+    custom_decode_incompatibility,
     format_report,
     initial_messages,
     normalize_prompt_ids,
     resolve_dtype,
     sampling_options,
 )
-from kernelcubed.transformers_backend import AttentionStats, BACKEND_NAME
+from kernelcubed.transformers_backend import BACKEND_NAME, AttentionStats
 
 
 class ChatTests(unittest.TestCase):
@@ -23,10 +26,31 @@ class ChatTests(unittest.TestCase):
         self.assertFalse(args.compile_model)
         self.assertFalse(args.thinking)
 
-    def test_compile_uses_fixed_capacity_static_cache_for_exact_sdpa(self) -> None:
-        args = build_parser().parse_args(
-            ["--compile", "--attention-backend", "sdpa"]
+    def test_custom_decode_reports_qwen35_geometry_as_incompatible(self) -> None:
+        qwen3 = ModelSpec(
+            model_type="qwen3",
+            num_hidden_layers=28,
+            num_attention_heads=16,
+            num_key_value_heads=8,
+            head_dim=128,
+            max_position_embeddings=40960,
         )
+        self.assertIsNone(custom_decode_incompatibility(qwen3))
+
+        qwen35 = replace(
+            qwen3,
+            model_type="qwen3_5_text",
+            num_hidden_layers=24,
+            num_attention_heads=8,
+            num_key_value_heads=2,
+            head_dim=256,
+            max_position_embeddings=262144,
+        )
+        reason = custom_decode_incompatibility(qwen35)
+        self.assertIn("not been validated", reason)
+
+    def test_compile_uses_fixed_capacity_static_cache_for_exact_sdpa(self) -> None:
+        args = build_parser().parse_args(["--compile", "--attention-backend", "sdpa"])
 
         runtime = InferenceRuntime.from_args(args)
         options = runtime.generation_options()
@@ -77,9 +101,7 @@ class ChatTests(unittest.TestCase):
 
     def test_normalizes_transformers_five_batch_encoding(self) -> None:
         self.assertEqual(
-            normalize_prompt_ids(
-                {"input_ids": [151644, 872, 198]}
-            ),
+            normalize_prompt_ids({"input_ids": [151644, 872, 198]}),
             [151644, 872, 198],
         )
 

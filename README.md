@@ -1,14 +1,16 @@
 # KernelCubed
 
-Reproducible attention-backend benchmarks for the unmodified Qwen3-0.6B
-architecture.
+Inference-engine prototypes and reproducible benchmarks for Qwen3-family
+models. The current serving target is Qwen3.5-0.8B; see the
+[Qwen3.5 prototype guide](docs/qwen35-prototype.md) for the validated runtime,
+results, memory policy, and shared-session API.
 
 Development of an opt-in hybrid exact-window plus compressed-memory path is
 tracked in [the hybrid attention design](docs/hybrid-attention.md). That path
 is intentionally classified as an architecture experiment, not an
 output-equivalent kernel optimization.
 
-The first benchmark compares:
+The legacy Qwen3-0.6B per-layer benchmark compares:
 
 - PyTorch scaled dot-product attention (SDPA)
 - FlashAttention (flash-attn)
@@ -20,25 +22,41 @@ backend against SDPA before reporting timings.
 
 ## Scope
 
-This is a per-layer attention-kernel benchmark. Q, K, and V are synthetic but
-have the exact shapes and dtype used after Qwen's projection and RoPE steps.
-That isolates attention implementation performance without changing weights or
-model semantics. It is not an end-to-end tokens/second benchmark.
+The Qwen3.5 track measures full-model TTFT, inter-token latency, aggregate
+throughput, cache storage, peak VRAM, dispatch identity, and exact token parity.
+It also provides a shared-weight runtime for multiple persistent logical agents.
 
-Prefill measures causal self-attention over a complete prompt. Decode measures
-one new query token attending to an existing KV cache.
+The original Qwen3-0.6B track remains a per-layer attention-kernel prototype.
+Its synthetic Q, K, and V use the checkpoint's exact geometry to isolate
+attention implementation performance. Those historical kernel numbers are not
+end-to-end model throughput and the custom Qwen3 kernel is not compatible with
+Qwen3.5.
 
 ## Quick start
 
-The repository defaults to the adjacent local checkpoint at
-../ai/qwen3-0.6b/model when it exists:
+Run the accepted Qwen3.5 full-model benchmark against the downloaded local
+checkpoint:
 
 ```bash
 cd /home/base/KernelCubed
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.benchmark
+env LD_LIBRARY_PATH=/home/base/ai/qwen35-kernel-build/link-lib \
+  PYTHONPATH=. /home/base/ai/qwen3-0.6b/.venv/bin/python \
+  -m kernelcubed.inference_benchmark \
+  --model /home/base/ai/qwen3.5-0.8b \
+  --qwen35-fast-path auto \
+  --batch-sizes 1,2,4 \
+  --prompt-tokens 512 --output-tokens 32 --max-context 4096 \
+  --warmups 1 --repeats 3
 ```
 
-Write machine-readable results while changing the tested lengths:
+See the [Qwen3.5 prototype guide](docs/qwen35-prototype.md) for the shared
+runtime API, accepted artifacts, memory policy, and exact reproduction
+commands.
+
+## Legacy Qwen3-0.6B attention benchmark
+
+The repository defaults this historical per-layer harness to the adjacent
+Qwen3-0.6B checkpoint when it exists:
 
 ```bash
 /home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.benchmark --prefill-lengths 128,512,2048 --decode-lengths 128,2048,8192,32768 --output results/qwen3-0.6b.json

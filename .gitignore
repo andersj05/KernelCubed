@@ -18,5 +18,9 @@ results/*.json
 !results/session-prefix-reuse-rtx4070.json
 !results/session-prefix-reuse-3500-rtx4070.json
 !results/session-prefix-reuse-3500-compiled-rtx4070.json
+!results/qwen35-0.8b-hf-pytorch-fallback-bf16-rtx4070.json
+!results/qwen35-0.8b-hf-fla-bf16-rtx4070.json
+!results/qwen35-0.8b-hf-fla-8k-capacity-rtx4070.json
+!results/qwen35-0.8b-hf-fla-8k-offloaded-rtx4070.json
 benchmarks/swebench-mini/tasks.jsonl
 results/swebench-mini/

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import argparse
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
 import torch
 
+from .benchmark import ModelSpec
 from .transformers_backend import (
     BACKEND_NAME,
     AttentionStats,
@@ -18,7 +19,6 @@ from .transformers_backend import (
     register_transformers_backend,
     reset_attention_stats,
 )
-
 
 DEFAULT_MODEL_PATH = Path("/home/base/ai/qwen3-0.6b/model")
 
@@ -62,13 +62,10 @@ class InferenceRuntime:
         unsupported_reason: str | None = None
         if args.attention_backend != "sdpa":
             unsupported_reason = (
-                "compiled generation currently requires "
-                "--attention-backend sdpa"
+                "compiled generation currently requires --attention-backend sdpa"
             )
         elif torch.device(args.device).type != "cuda":
-            unsupported_reason = (
-                "compiled generation currently requires a CUDA device"
-            )
+            unsupported_reason = "compiled generation currently requires a CUDA device"
         if unsupported_reason is not None:
             return cls(
                 requested_compile=True,
@@ -211,8 +208,27 @@ def normalize_prompt_ids(encoded: Any) -> list[int]:
     return encoded
 
 
+def custom_decode_incompatibility(spec: ModelSpec) -> str | None:
+    if spec.model_type != "qwen3":
+        return f"model type {spec.model_type!r} has not been validated"
+    if spec.head_dim != 128:
+        return f"head dimension {spec.head_dim} is not supported"
+    if spec.num_attention_heads != 2 * spec.num_key_value_heads:
+        return "the custom kernel requires exactly two query heads per KV head"
+    return None
+
+
 def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any]:
+    model_path = args.model.expanduser().resolve()
     if args.attention_backend == BACKEND_NAME:
+        spec = ModelSpec.from_config(model_path)
+        spec.validate()
+        incompatibility = custom_decode_incompatibility(spec)
+        if incompatibility is not None:
+            raise ValueError(
+                f"{BACKEND_NAME} cannot serve {model_path}: {incompatibility}; "
+                "use --attention-backend sdpa"
+            )
         register_transformers_backend()
         from .decode_attention import load_decode_extension
 
@@ -220,7 +236,6 @@ def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any]:
 
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    model_path = args.model.expanduser().resolve()
     tokenizer = AutoTokenizer.from_pretrained(
         model_path,
         local_files_only=True,
@@ -441,10 +456,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(f"model directory does not exist: {args.model}")
 
     torch.manual_seed(args.seed)
-    print(
-        f"Loading {args.model} on {args.device} with "
-        f"{args.attention_backend}..."
-    )
+    print(f"Loading {args.model} on {args.device} with {args.attention_backend}...")
     model, tokenizer = load_model_and_tokenizer(args)
     print("Model loaded.")
 
@@ -454,8 +466,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prewarm_inference_runtime(model, tokenizer, args, inference_runtime)
     if inference_runtime.state == "compiled":
         print(
-            "Compiled decode ready "
-            f"({inference_runtime.warmup_seconds:.1f}s warmup)."
+            f"Compiled decode ready ({inference_runtime.warmup_seconds:.1f}s warmup)."
         )
     elif inference_runtime.fallback_error is not None:
         print(f"Using eager generation: {inference_runtime.fallback_error}")

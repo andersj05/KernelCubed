@@ -2,12 +2,94 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import threading
 from typing import Any
 
 import torch
+
+_RESERVED_GENERATION_OPTIONS = frozenset(
+    {
+        "attention_mask",
+        "cache_implementation",
+        "compile_config",
+        "generation_config",
+        "input_ids",
+        "max_cache_len",
+        "max_length",
+        "max_new_tokens",
+        "pad_token_id",
+        "past_key_values",
+        "return_dict_in_generate",
+        "streamer",
+        "use_cache",
+    }
+)
+
+
+_RESERVED_CACHE_OPTIONS = frozenset(
+    {
+        "attention_mask",
+        "input_ids",
+        "generation_config",
+        "max_length",
+        "max_new_tokens",
+        "num_beams",
+        "num_return_sequences",
+        "pad_token_id",
+        "past_key_values",
+        "return_dict_in_generate",
+        "streamer",
+        "use_cache",
+    }
+)
+
+
+def _validate_generation_options(options: Mapping[str, Any] | None) -> None:
+    if options is None:
+        return
+    reserved = sorted(_RESERVED_GENERATION_OPTIONS.intersection(options))
+    if reserved:
+        rendered = ", ".join(reserved)
+        raise ValueError(
+            f"generation_options cannot override session-owned options: {rendered}"
+        )
+    for key in ("num_beams", "num_return_sequences"):
+        if key in options and int(options[key]) != 1:
+            raise ValueError(f"InferenceSession requires {key}=1")
+
+
+def _validate_cache_options(options: Mapping[str, Any] | None) -> None:
+    if options is None:
+        return
+    reserved = sorted(_RESERVED_CACHE_OPTIONS.intersection(options))
+    if reserved:
+        rendered = ", ".join(reserved)
+        raise ValueError(
+            f"cache_options cannot override session-owned options: {rendered}"
+        )
+
+
+def _validate_effective_sequence_count(
+    model: Any, options: Mapping[str, Any] | None
+) -> None:
+    generation_config = getattr(model, "generation_config", None)
+    for key in ("num_beams", "num_return_sequences"):
+        value = (options or {}).get(key, getattr(generation_config, key, 1))
+        if value is None:
+            value = 1
+        if int(value) != 1:
+            raise ValueError(f"InferenceSession requires effective {key}=1")
+
+
+def _model_eos_token_id(model: Any) -> int | Sequence[int] | None:
+    generation_config = getattr(model, "generation_config", None)
+    eos_token_id = getattr(generation_config, "eos_token_id", None)
+    if eos_token_id is not None:
+        return eos_token_id
+    config = getattr(model, "config", None)
+    return getattr(config, "eos_token_id", None)
 
 
 @dataclass(frozen=True)
@@ -51,8 +133,11 @@ def supports_cache_crop(cache: Any) -> bool:
     layers = getattr(cache, "layers", None)
     if layers is not None:
         return bool(layers) and all(
-            callable(getattr(layer, "crop", None))
-            or isinstance(getattr(layer, "cumulative_length", None), torch.Tensor)
+            not hasattr(layer, "record_past")
+            and (
+                callable(getattr(layer, "crop", None))
+                or isinstance(getattr(layer, "cumulative_length", None), torch.Tensor)
+            )
             for layer in layers
         )
     return callable(getattr(cache, "crop", None))
@@ -77,6 +162,7 @@ def crop_cache(cache: Any, max_length: int) -> bool:
             layer.cumulative_length.fill_(max_length)
     return True
 
+
 class InferenceSession:
     """Own a model KV cache and reuse it when the next prompt extends it.
 
@@ -95,6 +181,7 @@ class InferenceSession:
     ) -> None:
         if max_context < 1:
             raise ValueError("max_context must be positive")
+        _validate_cache_options(cache_options)
         self.model = model
         self.device = torch.device(device)
         self.max_context = int(max_context)
@@ -151,6 +238,8 @@ class InferenceSession:
                 f"prompt ({len(prompt)}) plus output limit ({max_new_tokens}) "
                 f"exceeds max_context ({self.max_context})"
             )
+        _validate_generation_options(generation_options)
+        _validate_effective_sequence_count(self.model, generation_options)
 
         with self._lock:
             return self._generate_unlocked(
@@ -223,6 +312,10 @@ class InferenceSession:
                 **options,
             )
             sequences = generated.sequences
+            if sequences.ndim != 2 or sequences.shape[0] != 1:
+                raise RuntimeError(
+                    "InferenceSession requires generation to return one sequence"
+                )
             sequence_ids = tuple(int(token) for token in sequences[0].tolist())
             output_ids = sequence_ids[len(uncached_ids) :]
             combined_ids = prompt + output_ids
@@ -240,18 +333,21 @@ class InferenceSession:
 
         self._past_key_values = past_key_values
         self._cached_prefix_ids = combined_ids[:cache_length]
-        eos_token_id = options.get("eos_token_id")
-        if isinstance(eos_token_id, int):
-            eos_token_ids = {eos_token_id}
-        elif eos_token_id is None:
+        eos_token_id = options.get("eos_token_id", _OPTION_NOT_SET)
+        if eos_token_id is _OPTION_NOT_SET:
+            eos_token_id = _model_eos_token_id(self.model)
+        if eos_token_id is _OPTION_NOT_SET or eos_token_id is None:
             eos_token_ids = set()
+        elif isinstance(eos_token_id, int):
+            eos_token_ids = {eos_token_id}
         else:
             eos_token_ids = {int(token) for token in eos_token_id}
-        finish_reason = (
-            "stop"
-            if output_ids and output_ids[-1] in eos_token_ids
-            else "length"
-        )
+        if output_ids and output_ids[-1] in eos_token_ids:
+            finish_reason = "stop"
+        elif len(output_ids) >= max_new_tokens:
+            finish_reason = "length"
+        else:
+            finish_reason = "stop"
         return GenerationOutcome(
             output_ids=output_ids,
             prompt_tokens=len(prompt),
@@ -259,3 +355,6 @@ class InferenceSession:
             cached_tokens=cache_length,
             finish_reason=finish_reason,
         )
+
+
+_OPTION_NOT_SET = object()
