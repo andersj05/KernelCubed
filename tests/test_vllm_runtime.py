@@ -286,6 +286,44 @@ class VLLMRuntimeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine.abort_calls[0], engine.generate_calls[0][2])
         self.assertEqual(runtime.session_status("agent").pending_requests, 0)
 
+    async def test_repeated_cancellation_during_abort_clears_pending(self) -> None:
+        class SlowAbortEngine(FakeEngine):
+            def __init__(self) -> None:
+                super().__init__(block=True)
+                self.abort_started = asyncio.Event()
+                self.abort_release = asyncio.Event()
+                self.abort_finished = asyncio.Event()
+
+            async def abort(self, request_id: str) -> None:
+                self.abort_calls.append(request_id)
+                self.abort_started.set()
+                await self.abort_release.wait()
+                self.aborted.add(request_id)
+                self.release.set()
+                self.abort_finished.set()
+
+        engine = SlowAbortEngine()
+        runtime = make_runtime(engine)
+        runtime.create_session("agent")
+        task = asyncio.create_task(
+            runtime.generate("agent", [1], max_new_tokens=2, request_id="slow")
+        )
+        await engine.started.wait()
+
+        task.cancel()
+        await engine.abort_started.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+        status = runtime.session_status("agent")
+        self.assertEqual(status.pending_requests, 0)
+        self.assertEqual(status.active_request_ids, ())
+        self.assertEqual(runtime.queue_depth, 0)
+
+        engine.abort_release.set()
+        await asyncio.wait_for(engine.abort_finished.wait(), timeout=1.0)
+
     async def test_public_cancel_is_idempotent_and_unknown_is_false(self) -> None:
         engine = FakeEngine(block=True)
         runtime = make_runtime(engine)

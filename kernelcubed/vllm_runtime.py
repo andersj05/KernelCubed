@@ -591,17 +591,19 @@ class VLLMRuntime:
                     entry.last_cached_prompt_tokens = cached_prompt_tokens
                 completed = True
         finally:
-            with self._lock:
-                cancel_requested = request_id in self._cancel_requested
-            if request_submitted and not completed and not cancel_requested:
-                await self._abort(request_id)
-            with self._lock:
-                entry.active_request_ids.discard(request_id)
-                self._submitted_request_ids.discard(request_id)
-                self._cancel_requested.discard(request_id)
-                if entry.pending_requests < 1:
-                    raise RuntimeError("pending request accounting underflow")
-                entry.pending_requests -= 1
+            try:
+                with self._lock:
+                    cancel_requested = request_id in self._cancel_requested
+                if request_submitted and not completed and not cancel_requested:
+                    await self._abort(request_id)
+            finally:
+                with self._lock:
+                    entry.active_request_ids.discard(request_id)
+                    self._submitted_request_ids.discard(request_id)
+                    self._cancel_requested.discard(request_id)
+                    if entry.pending_requests < 1:
+                        raise RuntimeError("pending request accounting underflow")
+                    entry.pending_requests -= 1
 
         if terminal_chunk is None:
             raise RuntimeError("vLLM stream did not produce a terminal chunk")
