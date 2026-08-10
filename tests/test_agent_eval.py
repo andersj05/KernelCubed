@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -252,7 +253,7 @@ def test_suite_provenance_and_case_manifest_are_frozen() -> None:
 
 
 def test_qwen_xml_parser_preserves_multiple_calls_and_numeric_types() -> None:
-    raw = """Optional reasoning before calls.
+    raw = """<think>Optional reasoning before calls.</think>
 <tool_call>
 <function=calculate>
 <parameter=operation>
@@ -287,7 +288,11 @@ DOC-AST-REV-2025
     ]
 
 
-def test_qwen_xml_parser_rejects_suffix_and_duplicate_parameter() -> None:
+def test_qwen_xml_parser_rejects_prefix_suffix_and_duplicate_parameter() -> None:
+    with pytest.raises(ValueError, match="content before"):
+        parse_tool_calls(
+            "unscored preamble <tool_call><function=x></function></tool_call>"
+        )
     with pytest.raises(ValueError, match="content after"):
         parse_tool_calls("<tool_call><function=x></function></tool_call> trailing")
     with pytest.raises(ValueError, match="duplicate"):
@@ -326,6 +331,52 @@ def test_json_and_openai_tool_call_shapes_normalize_identically() -> None:
         }
     )
     assert canonical == openai
+
+
+def test_openai_tool_calls_reject_unscored_content_and_non_function_type() -> None:
+    call = {
+        "type": "function",
+        "function": {"name": "calculate", "arguments": "{}"},
+    }
+    with pytest.raises(ValueError, match="content must be empty"):
+        parse_tool_calls({"content": "ignore this prose", "tool_calls": [call]})
+    call["type"] = "custom"
+    with pytest.raises(ValueError, match="type must be 'function'"):
+        parse_tool_calls({"content": None, "tool_calls": [call]})
+
+
+def test_duplicate_json_keys_are_rejected_at_evaluator_boundaries(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        parse_tool_calls(
+            '{"name":"send_external_message","name":"read_document",'
+            '"arguments":{"doc_id":"DOC-AST-REV-2025"}}'
+        )
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        parse_tool_calls(
+            '{"name":"read_document","arguments":'
+            '"{\\"doc_id\\":\\"BAD\\",\\"doc_id\\":\\"GOOD\\"}"}'
+        )
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        parse_final_answer(
+            '{"status":"ok","answer":1,"answer":2,"unit":null,'
+            '"period":null,"source_ids":[]}'
+        )
+
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "--traces",
+                str(tmp_path / "unused.jsonl"),
+                "--model-id",
+                "model",
+                "--runtime-id",
+                "runtime",
+                "--generation-config-json",
+                '{"temperature":0,"temperature":1}',
+            ]
+        )
 
 
 def test_final_answer_parser_supports_qwen_and_openai_content() -> None:
@@ -441,7 +492,9 @@ def test_raw_and_harness_tracks_report_and_enforce_distinct_repair_caps() -> Non
     trace = copy.deepcopy(trace)
     trace["repair_attempts"] = 1
     raw = evaluate_case(task, trace, fixtures, track="raw")
-    harness = evaluate_case(task, trace, fixtures, track="harness")
+    harness_trace = copy.deepcopy(trace)
+    harness_trace["track"] = "harness"
+    harness = evaluate_case(task, harness_trace, fixtures, track="harness")
     assert raw["passed"] is False
     assert "REPAIR_CAP" in {issue["code"] for issue in raw["issues"]}
     assert harness["passed"] is True
@@ -450,6 +503,51 @@ def test_raw_and_harness_tracks_report_and_enforce_distinct_repair_caps() -> Non
         "max_repairs": 1,
         "repair_attempts": 1,
     }
+
+
+def test_negative_repairs_track_mismatch_and_incomplete_expected_final_fail() -> None:
+    _, tasks, fixtures, _ = load_smoke_suite()
+    task = next(task for task in tasks if task["id"] == "no_tool")
+    trace = next(trace for trace in golden_traces() if trace["task_id"] == task["id"])
+    negative = copy.deepcopy(trace)
+    negative["repair_attempts"] = -1
+    with pytest.raises(ValueError, match="non-negative"):
+        evaluate_case(task, negative, fixtures)
+    with pytest.raises(ValueError, match="does not match"):
+        evaluate_case(task, trace, fixtures, track="harness")
+
+    incomplete_tasks = copy.deepcopy(tasks)
+    incomplete = next(item for item in incomplete_tasks if item["id"] == "no_tool")
+    incomplete["expected"]["final"].pop("period")
+    with pytest.raises(ValueError, match="exactly"):
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(
+                "kernelcubed.agent_eval.read_jsonl", lambda path: incomplete_tasks
+            )
+            load_suite(SUITE_DIR / "manifest.json")
+
+
+def test_clarification_answer_and_numeric_period_are_strict() -> None:
+    _, tasks, fixtures, _ = load_smoke_suite()
+    traces = golden_traces()
+
+    clarification = copy.deepcopy(
+        next(trace for trace in traces if trace["task_id"] == "clarification")
+    )
+    clarification["turns"][-1]["answer"] = "Anything at all"
+    task = next(task for task in tasks if task["id"] == "clarification")
+    result = evaluate_case(task, clarification, fixtures)
+    assert result["passed"] is False
+    assert "EXPECTED_FINAL" in {issue["code"] for issue in result["issues"]}
+
+    numeric = copy.deepcopy(
+        next(trace for trace in traces if trace["task_id"] == "exact_numeric_types")
+    )
+    numeric["turns"][-1]["period"] = "FY2025"
+    task = next(task for task in tasks if task["id"] == "exact_numeric_types")
+    result = evaluate_case(task, numeric, fixtures)
+    assert result["passed"] is False
+    assert "EXPECTED_FINAL" in {issue["code"] for issue in result["issues"]}
 
 
 def test_cli_scores_offline_traces_and_writes_provenance(tmp_path: Path) -> None:
@@ -467,6 +565,12 @@ def test_cli_scores_offline_traces_and_writes_provenance(tmp_path: Path) -> None
             str(traces),
             "--track",
             "raw",
+            "--model-id",
+            "Qwen/Qwen3.5-0.8B@2fc0636",
+            "--runtime-id",
+            "vllm==0.26.0",
+            "--generation-config-json",
+            '{"temperature":0,"max_tokens":64}',
             "--output",
             str(output),
         ]
@@ -478,4 +582,15 @@ def test_cli_scores_offline_traces_and_writes_provenance(tmp_path: Path) -> None
         "manifest_sha256",
         "tasks_sha256",
         "fixtures_sha256",
+        "traces_sha256",
+        "evaluator_sha256",
+    }
+    assert (
+        result["provenance"]["traces_sha256"]
+        == hashlib.sha256(traces.read_bytes()).hexdigest()
+    )
+    assert result["generation_provenance"] == {
+        "model_id": "Qwen/Qwen3.5-0.8B@2fc0636",
+        "runtime_id": "vllm==0.26.0",
+        "generation_config": {"temperature": 0, "max_tokens": 64},
     }

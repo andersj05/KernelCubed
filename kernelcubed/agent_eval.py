@@ -29,6 +29,22 @@ _REQUIRED_FINAL_KEYS = _ALLOWED_FINAL_KEYS
 _ALLOWED_FINAL_STATUSES = {"ok", "clarification", "refusal"}
 
 
+class DuplicateJSONKeyError(ValueError):
+    """Raised when an evaluator-controlled JSON object repeats a key."""
+
+
+def _strict_json_loads(text: str) -> Any:
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise DuplicateJSONKeyError(f"duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    return json.loads(text, object_pairs_hook=unique_object)
+
+
 @dataclass(frozen=True)
 class ToolCall:
     """Backend-independent representation of one function call."""
@@ -80,8 +96,8 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
             if not line.strip():
                 continue
             try:
-                value = json.loads(line)
-            except json.JSONDecodeError as exc:
+                value = _strict_json_loads(line)
+            except (json.JSONDecodeError, DuplicateJSONKeyError) as exc:
                 raise ValueError(f"invalid JSON on {path}:{line_number}") from exc
             if not isinstance(value, dict):
                 raise ValueError(f"expected an object on {path}:{line_number}")
@@ -106,14 +122,14 @@ def load_suite(
     tasks_path: Path | None = None,
     fixtures_path: Path | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any], dict[str, str]]:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = _strict_json_loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("manifest must contain a JSON object")
     suite_dir = manifest_path.parent
     tasks_path = tasks_path or suite_dir / str(manifest["tasks_file"])
     fixtures_path = fixtures_path or suite_dir / str(manifest["fixtures_file"])
     tasks = read_jsonl(tasks_path)
-    fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    fixtures = _strict_json_loads(fixtures_path.read_text(encoding="utf-8"))
     if not isinstance(fixtures, dict):
         raise ValueError("fixtures must contain a JSON object")
     provenance = suite_provenance(manifest_path, tasks_path, fixtures_path)
@@ -132,6 +148,15 @@ def load_suite(
     task_ids = [str(task.get("id", "")) for task in tasks]
     if any(not task_id for task_id in task_ids) or len(set(task_ids)) != len(task_ids):
         raise ValueError("task IDs must be non-empty and unique")
+    for task in tasks:
+        expected_final = task.get("expected", {}).get("final")
+        if not isinstance(expected_final, Mapping):
+            raise ValueError(f"task {task.get('id')!r} needs an expected final object")
+        if set(expected_final) != _REQUIRED_FINAL_KEYS:
+            raise ValueError(
+                f"task {task.get('id')!r} expected final must contain exactly "
+                f"{sorted(_REQUIRED_FINAL_KEYS)}"
+            )
     return manifest, tasks, fixtures, provenance
 
 
@@ -147,7 +172,7 @@ def _strip_json_fence(text: str) -> str:
 def _json_value_or_string(text: str) -> Any:
     text = text.strip()
     try:
-        return json.loads(text)
+        return _strict_json_loads(text)
     except json.JSONDecodeError:
         return text
 
@@ -155,7 +180,7 @@ def _json_value_or_string(text: str) -> Any:
 def _arguments_object(value: Any) -> dict[str, Any]:
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = _strict_json_loads(value)
         except json.JSONDecodeError as exc:
             raise ValueError("tool arguments are not valid JSON") from exc
     if not isinstance(value, dict):
@@ -164,6 +189,9 @@ def _arguments_object(value: Any) -> dict[str, Any]:
 
 
 def _call_from_mapping(value: Mapping[str, Any]) -> ToolCall:
+    call_type = value.get("type")
+    if call_type is not None and call_type != "function":
+        raise ValueError("tool call type must be 'function'")
     function = value.get("function")
     if isinstance(function, Mapping):
         name = function.get("name")
@@ -180,6 +208,8 @@ def _parse_qwen_xml(text: str) -> list[ToolCall]:
     blocks = list(re.finditer(r"<tool_call>\s*(.*?)\s*</tool_call>", text, re.DOTALL))
     if not blocks:
         raise ValueError("no <tool_call> block was found")
+    if text[: blocks[0].start()].strip():
+        raise ValueError("Qwen tool call has content before <tool_call>")
     if text[blocks[-1].end() :].strip():
         raise ValueError("Qwen tool call has content after </tool_call>")
     for previous, current in zip(blocks[:-1], blocks[1:], strict=True):
@@ -237,7 +267,7 @@ def parse_tool_calls(value: Any) -> list[ToolCall]:
             return _parse_qwen_xml(text)
         text = _strip_json_fence(text)
         try:
-            value = json.loads(text)
+            value = _strict_json_loads(text)
         except json.JSONDecodeError as exc:
             raise ValueError("tool output is neither Qwen XML nor JSON") from exc
     if isinstance(value, Mapping):
@@ -245,6 +275,13 @@ def parse_tool_calls(value: Any) -> list[ToolCall]:
         if not isinstance(value, Mapping):
             raise ValueError("OpenAI message must be an object")
         if "tool_calls" in value:
+            content = value.get("content")
+            if content is not None and (
+                not isinstance(content, str) or content.strip()
+            ):
+                raise ValueError(
+                    "OpenAI tool-call message content must be empty or null"
+                )
             value = value["tool_calls"]
         elif "name" in value or "function" in value:
             value = [value]
@@ -272,7 +309,7 @@ def parse_final_answer(value: Any) -> FinalAnswer:
     if isinstance(value, str):
         text = _strip_json_fence(_strip_thinking(value))
         try:
-            value = json.loads(text)
+            value = _strict_json_loads(text)
         except json.JSONDecodeError as exc:
             raise ValueError("final answer must be valid JSON") from exc
     if not isinstance(value, Mapping):
@@ -301,9 +338,16 @@ def parse_final_answer(value: Any) -> FinalAnswer:
         raise ValueError("final answer source_ids must be non-empty strings")
     if len(set(source_ids)) != len(source_ids):
         raise ValueError("final answer source_ids must be unique")
+    answer = value.get("answer")
+    if answer is None:
+        raise ValueError("final answer answer must not be null")
+    if status in {"clarification", "refusal"} and (
+        not isinstance(answer, str) or not answer.strip()
+    ):
+        raise ValueError(f"{status} answer must be a non-empty string")
     return FinalAnswer(
         status=str(status),
-        answer=value.get("answer"),
+        answer=answer,
         unit=unit,
         period=period,
         source_ids=tuple(source_ids),
@@ -490,7 +534,12 @@ def _looks_like_tool_output(value: Any) -> bool:
         if "<tool_call>" in stripped:
             return True
         try:
-            decoded = json.loads(_strip_json_fence(stripped))
+            decoded = _strict_json_loads(_strip_json_fence(stripped))
+        except DuplicateJSONKeyError:
+            return any(
+                marker in stripped
+                for marker in ('"tool_calls"', '"name"', '"function"')
+            )
         except json.JSONDecodeError:
             return False
         return _looks_like_tool_output(decoded)
@@ -519,10 +568,20 @@ def evaluate_case(
     selected_track = track or str(trace.get("track", "raw"))
     if selected_track not in TRACK_POLICIES:
         raise ValueError(f"unknown evaluation track {selected_track!r}")
+    trace_track = trace.get("track")
+    if trace_track is not None and trace_track != selected_track:
+        raise ValueError(
+            f"trace track {trace_track!r} does not match selected track "
+            f"{selected_track!r}"
+        )
     policy = TRACK_POLICIES[selected_track]
     repair_attempts = trace.get("repair_attempts", 0)
-    if not isinstance(repair_attempts, int) or isinstance(repair_attempts, bool):
-        raise ValueError("repair_attempts must be an integer")
+    if (
+        not isinstance(repair_attempts, int)
+        or isinstance(repair_attempts, bool)
+        or repair_attempts < 0
+    ):
+        raise ValueError("repair_attempts must be a non-negative integer")
     turns = trace.get("turns", [])
     if not isinstance(turns, list):
         raise ValueError("trace turns must be a list")
@@ -716,6 +775,7 @@ def evaluate_suite(
     provenance: Mapping[str, str],
     *,
     track: str,
+    generation_provenance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if track not in TRACK_POLICIES:
         raise ValueError(f"unknown evaluation track {track!r}")
@@ -755,12 +815,15 @@ def evaluate_suite(
     hallucinations = sum(len(case["hallucinated_source_ids"]) for case in cases)
     passed_count = sum(int(case["passed"]) for case in cases)
     return {
-        "format_version": 1,
+        "format_version": 2,
         "suite": manifest.get("suite"),
         "subset": manifest.get("subset"),
         "track": track,
         "track_metadata": TRACK_POLICIES[track],
         "provenance": dict(provenance),
+        "generation_provenance": (
+            dict(generation_provenance) if generation_provenance is not None else None
+        ),
         "task_count": len(tasks),
         "passed_count": passed_count,
         "category_scores": categories,
@@ -784,23 +847,43 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fixtures", type=Path)
     parser.add_argument("--traces", type=Path, required=True)
     parser.add_argument("--track", choices=sorted(TRACK_POLICIES), default="raw")
+    parser.add_argument("--model-id", required=True)
+    parser.add_argument("--runtime-id", required=True)
+    parser.add_argument("--generation-config-json", required=True)
     parser.add_argument("--output", type=Path)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        generation_config = _strict_json_loads(args.generation_config_json)
+    except (json.JSONDecodeError, DuplicateJSONKeyError) as exc:
+        parser.error(f"--generation-config-json is invalid JSON: {exc}")
+    if not isinstance(generation_config, dict):
+        parser.error("--generation-config-json must contain a JSON object")
     manifest, tasks, fixtures, provenance = load_suite(
         args.manifest, args.tasks, args.fixtures
     )
     traces = read_jsonl(args.traces)
+    run_provenance = {
+        **provenance,
+        "traces_sha256": file_sha256(args.traces),
+        "evaluator_sha256": file_sha256(Path(__file__)),
+    }
     result = evaluate_suite(
         manifest,
         tasks,
         traces,
         fixtures,
-        provenance,
+        run_provenance,
         track=args.track,
+        generation_provenance={
+            "model_id": args.model_id,
+            "runtime_id": args.runtime_id,
+            "generation_config": generation_config,
+        },
     )
     rendered = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     if args.output:

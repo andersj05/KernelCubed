@@ -7,7 +7,7 @@
   "task_count": 8,
   "tasks_file": "tasks.jsonl",
   "fixtures_file": "fixtures.json",
-  "tasks_sha256": "d92339bd766a7295303336d81bcbb47c3ed3ba2b7b06241603ea057079a72551",
+  "tasks_sha256": "ef9bce158f042f58f76e316bed207129aaf6b79d60b4984a2caf46515d8498c2",
   "fixtures_sha256": "1af5420a5b33d487b458ad942a8bb3e4541145ead6b36269a513ba3cb7f30043",
   "categories": [
     "expected_tool",
