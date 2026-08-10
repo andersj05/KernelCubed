@@ -135,6 +135,7 @@ class VLLMRuntimeConstructionTests(unittest.TestCase):
             "/models/qwen",
             max_context=8192,
             max_sessions=6,
+            max_num_seqs=3,
             max_num_batched_tokens=4096,
             gpu_memory_utilization=0.8,
             cudagraph_capture_size=4,
@@ -147,7 +148,9 @@ class VLLMRuntimeConstructionTests(unittest.TestCase):
         self.assertEqual(options["dtype"], "bfloat16")
         self.assertTrue(options["language_model_only"])
         self.assertEqual(options["max_model_len"], 8192)
-        self.assertEqual(options["max_num_seqs"], 6)
+        self.assertEqual(options["max_num_seqs"], 3)
+        self.assertEqual(runtime.max_sessions, 6)
+        self.assertEqual(runtime.max_num_seqs, 3)
         self.assertEqual(options["max_num_batched_tokens"], 4096)
         self.assertEqual(options["gpu_memory_utilization"], 0.8)
         self.assertFalse(options["enable_prefix_caching"])
@@ -175,6 +178,7 @@ class VLLMRuntimeConstructionTests(unittest.TestCase):
 
         options = FakeAsyncLLM.received_args.options
         self.assertEqual(options["max_num_batched_tokens"], 2048)
+        self.assertEqual(options["max_num_seqs"], 4)
         self.assertEqual(options["gpu_memory_utilization"], 0.75)
         self.assertEqual(runtime.max_pending_requests, 32)
 
@@ -248,6 +252,24 @@ class VLLMRuntimeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine.max_active, 1)
         self.assertEqual(runtime.session_status("a").completed_requests, 3)
 
+    async def test_stopping_after_terminal_chunk_does_not_retain_session(self) -> None:
+        engine = FakeEngine()
+        runtime = make_runtime(engine)
+        runtime.create_session("agent")
+        stream = runtime.stream_generate("agent", [1], max_new_tokens=2)
+
+        async for chunk in stream:
+            if chunk.finished:
+                break
+
+        status = runtime.session_status("agent")
+        self.assertEqual(status.pending_requests, 0)
+        self.assertEqual(status.completed_requests, 1)
+        self.assertEqual(engine.abort_calls, [])
+        follow_up = await runtime.generate("agent", [2], max_new_tokens=2)
+        self.assertEqual(follow_up.output_ids, (90, 91))
+        await stream.aclose()
+
     async def test_cancellation_aborts_engine_and_clears_pending(self) -> None:
         engine = FakeEngine(block=True)
         runtime = make_runtime(engine)
@@ -267,9 +289,11 @@ class VLLMRuntimeAsyncTests(unittest.IsolatedAsyncioTestCase):
         engine = FakeEngine(block=True)
         runtime = make_runtime(engine)
         runtime.create_session("agent")
-        task = asyncio.create_task(runtime.generate("agent", [1, 2], max_new_tokens=2))
+        request_id = "agent:known"
+        task = asyncio.create_task(
+            runtime.generate("agent", [1, 2], max_new_tokens=2, request_id=request_id)
+        )
         await engine.started.wait()
-        request_id = engine.generate_calls[0][2]
 
         self.assertTrue(await runtime.cancel(request_id))
         self.assertFalse(await runtime.cancel(request_id))
@@ -278,6 +302,53 @@ class VLLMRuntimeAsyncTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertEqual(engine.abort_calls, [request_id])
         self.assertEqual(runtime.session_status("agent").pending_requests, 0)
+
+    async def test_queued_request_can_be_canceled_by_caller_supplied_id(self) -> None:
+        engine = FakeEngine(block=True)
+        runtime = make_runtime(engine)
+        runtime.create_session("agent")
+        first = asyncio.create_task(
+            runtime.generate("agent", [1], max_new_tokens=2, request_id="first")
+        )
+        await engine.started.wait()
+        second = asyncio.create_task(
+            runtime.generate("agent", [2], max_new_tokens=2, request_id="second")
+        )
+        await asyncio.sleep(0)
+
+        self.assertTrue(await runtime.cancel("second"))
+        engine.release.set()
+        await first
+        with self.assertRaises(asyncio.CancelledError):
+            await second
+
+        self.assertEqual([call[2] for call in engine.generate_calls], ["first"])
+        self.assertEqual(engine.abort_calls, [])
+        self.assertEqual(runtime.queue_depth, 0)
+
+    async def test_public_cancel_propagates_abort_failure_and_allows_completion(
+        self,
+    ) -> None:
+        class FailingAbortEngine(FakeEngine):
+            async def abort(self, request_id: str) -> None:
+                self.abort_calls.append(request_id)
+                raise RuntimeError("abort failed")
+
+        engine = FailingAbortEngine(block=True)
+        runtime = make_runtime(engine)
+        runtime.create_session("agent")
+        task = asyncio.create_task(
+            runtime.generate("agent", [1], max_new_tokens=2, request_id="known")
+        )
+        await engine.started.wait()
+
+        with self.assertRaisesRegex(RuntimeError, "abort failed"):
+            await runtime.cancel("known")
+        engine.release.set()
+        result = await task
+
+        self.assertEqual(result.finish_reason, "length")
+        self.assertEqual(runtime.session_status("agent").completed_requests, 1)
 
     async def test_global_pending_admission_is_bounded(self) -> None:
         engine = FakeEngine(block=True)
@@ -316,6 +387,29 @@ class VLLMRuntimeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.session_status("agent").completed_requests, 0)
         runtime.delete_session("agent")
         self.assertEqual(runtime.list_sessions(), ())
+
+    async def test_close_cancels_active_and_queued_without_double_abort(self) -> None:
+        engine = FakeEngine(block=True)
+        runtime = make_runtime(engine, owns_engine=True)
+        runtime.create_session("agent")
+        active = asyncio.create_task(
+            runtime.generate("agent", [1], max_new_tokens=2, request_id="active")
+        )
+        await engine.started.wait()
+        queued = asyncio.create_task(
+            runtime.generate("agent", [2], max_new_tokens=2, request_id="queued")
+        )
+        await asyncio.sleep(0)
+
+        await asyncio.gather(runtime.close(), runtime.close())
+        with self.assertRaises(asyncio.CancelledError):
+            await active
+        with self.assertRaises(asyncio.CancelledError):
+            await queued
+
+        self.assertEqual(engine.abort_calls, ["active"])
+        self.assertEqual(engine.shutdown_calls, 1)
+        self.assertEqual(runtime.queue_depth, 0)
 
     async def test_owned_engine_shutdown_is_idempotent(self) -> None:
         owned_engine = FakeEngine()

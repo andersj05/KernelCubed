@@ -187,6 +187,7 @@ class VLLMRuntime:
         *,
         max_context: int,
         max_sessions: int = 8,
+        max_num_seqs: int = 4,
         max_pending_requests: int = 32,
         sampling_params_factory: Callable[..., Any],
         delta_output_kind: Any,
@@ -199,6 +200,8 @@ class VLLMRuntime:
             raise ValueError("max_context must be positive")
         if max_sessions < 1:
             raise ValueError("max_sessions must be positive")
+        if max_num_seqs < 1:
+            raise ValueError("max_num_seqs must be positive")
         if max_pending_requests < 1:
             raise ValueError("max_pending_requests must be positive")
         if not callable(sampling_params_factory):
@@ -207,6 +210,7 @@ class VLLMRuntime:
         self.engine_args = engine_args
         self.max_context = int(max_context)
         self.max_sessions = int(max_sessions)
+        self.max_num_seqs = int(max_num_seqs)
         self.max_pending_requests = int(max_pending_requests)
         self._sampling_params_factory = sampling_params_factory
         self._delta_output_kind = delta_output_kind
@@ -217,6 +221,8 @@ class VLLMRuntime:
         self._lock = threading.RLock()
         self._closed = False
         self._cancel_requested: set[str] = set()
+        self._submitted_request_ids: set[str] = set()
+        self._close_task: asyncio.Task[None] | None = None
 
     @classmethod
     def from_model(
@@ -225,6 +231,7 @@ class VLLMRuntime:
         *,
         max_context: int,
         max_sessions: int = 8,
+        max_num_seqs: int = 4,
         max_pending_requests: int = 32,
         max_num_batched_tokens: int = 2048,
         gpu_memory_utilization: float = 0.75,
@@ -240,6 +247,8 @@ class VLLMRuntime:
             raise ValueError("max_context must be positive")
         if max_sessions < 1:
             raise ValueError("max_sessions must be positive")
+        if max_num_seqs < 1:
+            raise ValueError("max_num_seqs must be positive")
         if max_pending_requests < 1:
             raise ValueError("max_pending_requests must be positive")
         if max_num_batched_tokens < 1:
@@ -256,7 +265,7 @@ class VLLMRuntime:
             dtype="bfloat16",
             language_model_only=True,
             max_model_len=int(max_context),
-            max_num_seqs=int(max_sessions),
+            max_num_seqs=int(max_num_seqs),
             max_num_batched_tokens=int(max_num_batched_tokens),
             gpu_memory_utilization=float(gpu_memory_utilization),
             enable_prefix_caching=bool(enable_prefix_caching),
@@ -274,6 +283,7 @@ class VLLMRuntime:
             engine,
             max_context=max_context,
             max_sessions=max_sessions,
+            max_num_seqs=max_num_seqs,
             max_pending_requests=max_pending_requests,
             sampling_params_factory=api.sampling_params_type,
             delta_output_kind=api.delta_output_kind,
@@ -380,27 +390,36 @@ class VLLMRuntime:
             output_kind=self._delta_output_kind,
         )
 
-    async def _abort(self, request_id: str) -> None:
+    async def _abort(self, request_id: str, *, suppress_errors: bool = True) -> bool:
         try:
             aborted = self.engine.abort(request_id)
             if inspect.isawaitable(aborted):
                 await asyncio.shield(aborted)
-        except BaseException:
-            # Abort is cleanup.  Preserve the caller's cancellation or the
-            # generation error instead of masking it with a secondary failure.
-            pass
+        except Exception:
+            if not suppress_errors:
+                raise
+            return False
+        return True
 
     async def cancel(self, request_id: str) -> bool:
-        """Abort one active request; return false if unknown or already canceled."""
+        """Cancel one admitted request; return false if unknown or already canceled."""
         with self._lock:
-            active = any(
+            admitted = any(
                 request_id in entry.active_request_ids
                 for entry in self._sessions.values()
             )
-            if not active or request_id in self._cancel_requested:
+            if not admitted or request_id in self._cancel_requested:
                 return False
             self._cancel_requested.add(request_id)
-        await self._abort(request_id)
+            submitted = request_id in self._submitted_request_ids
+        if not submitted:
+            return True
+        try:
+            await self._abort(request_id, suppress_errors=False)
+        except BaseException:
+            with self._lock:
+                self._cancel_requested.discard(request_id)
+            raise
         return True
 
     async def stream_generate(
@@ -410,8 +429,13 @@ class VLLMRuntime:
         *,
         max_new_tokens: int,
         sampling: VLLMSampling | None = None,
+        request_id: str | None = None,
     ) -> AsyncIterator[VLLMStreamChunk]:
-        """Stream normalized deltas from a complete, already-tokenized prompt."""
+        """Stream normalized deltas from a complete, already-tokenized prompt.
+
+        For cancellation before the first token, supply a globally unique
+        request_id and pass the same value to cancel().
+        """
         prompt = tuple(prompt_ids)
         if not prompt or not all(type(token) is int for token in prompt):
             raise ValueError("prompt_ids must contain at least one integer token")
@@ -426,7 +450,12 @@ class VLLMRuntime:
         if not isinstance(controls, VLLMSampling):
             raise TypeError("sampling must be a VLLMSampling instance")
 
-        request_id = self._new_request_id(session_id)
+        identifier = (
+            request_id if request_id is not None else self._new_request_id(session_id)
+        )
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise ValueError("request_id must be a non-empty string")
+        request_id = identifier
         submitted = self._clock()
         with self._lock:
             self._ensure_open()
@@ -439,15 +468,27 @@ class VLLMRuntime:
                     f"request capacity reached ({self.max_pending_requests}); "
                     "retry after an active or queued generation completes"
                 )
+            duplicate = any(
+                request_id in candidate.active_request_ids
+                for candidate in self._sessions.values()
+            )
+            if duplicate or request_id in self._cancel_requested:
+                raise ValueError(f"request_id is already admitted: {request_id}")
             entry.pending_requests += 1
+            entry.active_request_ids.add(request_id)
 
         request_submitted = False
         completed = False
+        terminal_chunk: VLLMStreamChunk | None = None
         try:
             async with entry.request_lock:
                 with self._lock:
+                    if request_id in self._cancel_requested:
+                        raise asyncio.CancelledError(
+                            f"vLLM request was canceled before submission: {request_id}"
+                        )
                     self._ensure_open()
-                    entry.active_request_ids.add(request_id)
+                    self._submitted_request_ids.add(request_id)
                 started = self._clock()
                 params = self._sampling_params(max_new_tokens, controls)
                 output_ids: list[int] = []
@@ -494,6 +535,10 @@ class VLLMRuntime:
                     finish_reason = getattr(completion, "finish_reason", None)
                     result = None
                     if finished:
+                        if final_seen:
+                            raise RuntimeError(
+                                "vLLM returned more than one final output"
+                            )
                         final_seen = True
                         finished_at = now
                         normalized_reason = str(finish_reason or "stop")
@@ -515,7 +560,7 @@ class VLLMRuntime:
                             generation_seconds=finished_at - started,
                             total_seconds=finished_at - submitted,
                         )
-                    yield VLLMStreamChunk(
+                    chunk = VLLMStreamChunk(
                         request_id=request_id,
                         session_id=session_id,
                         delta_ids=delta_ids,
@@ -527,6 +572,10 @@ class VLLMRuntime:
                         ),
                         result=result,
                     )
+                    if finished:
+                        terminal_chunk = chunk
+                    else:
+                        yield chunk
 
                 if not final_seen:
                     with self._lock:
@@ -548,10 +597,15 @@ class VLLMRuntime:
                 await self._abort(request_id)
             with self._lock:
                 entry.active_request_ids.discard(request_id)
+                self._submitted_request_ids.discard(request_id)
                 self._cancel_requested.discard(request_id)
                 if entry.pending_requests < 1:
                     raise RuntimeError("pending request accounting underflow")
                 entry.pending_requests -= 1
+
+        if terminal_chunk is None:
+            raise RuntimeError("vLLM stream did not produce a terminal chunk")
+        yield terminal_chunk
 
     async def generate(
         self,
@@ -560,6 +614,7 @@ class VLLMRuntime:
         *,
         max_new_tokens: int,
         sampling: VLLMSampling | None = None,
+        request_id: str | None = None,
     ) -> VLLMGenerationResult:
         """Collect :meth:`stream_generate` and return its final result."""
         result = None
@@ -568,6 +623,7 @@ class VLLMRuntime:
             prompt_ids,
             max_new_tokens=max_new_tokens,
             sampling=sampling,
+            request_id=request_id,
         ):
             if chunk.result is not None:
                 result = chunk.result
@@ -575,20 +631,22 @@ class VLLMRuntime:
             raise RuntimeError("vLLM stream did not return a final result")
         return result
 
-    async def close(self) -> None:
-        """Abort active requests and shut down an engine owned by this runtime."""
+    async def _close_impl(self) -> None:
         with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            active = tuple(
+            admitted = tuple(
                 request_id
                 for entry in self._sessions.values()
                 for request_id in entry.active_request_ids
             )
-        if active:
+            submitted = tuple(
+                request_id
+                for request_id in admitted
+                if request_id in self._submitted_request_ids
+            )
+            self._cancel_requested.update(admitted)
+        if submitted:
             await asyncio.gather(
-                *(self._abort(request_id) for request_id in active),
+                *(self._abort(request_id) for request_id in submitted),
                 return_exceptions=True,
             )
         if self._owns_engine:
@@ -597,6 +655,15 @@ class VLLMRuntime:
                 stopped = shutdown()
                 if inspect.isawaitable(stopped):
                     await stopped
+
+    async def close(self) -> None:
+        """Cancel admitted requests and complete one shared engine shutdown."""
+        with self._lock:
+            if self._close_task is None:
+                self._closed = True
+                self._close_task = asyncio.create_task(self._close_impl())
+            close_task = self._close_task
+        await asyncio.shield(close_task)
 
     async def __aenter__(self) -> VLLMRuntime:
         self._ensure_open()
