@@ -1,11 +1,17 @@
 # Qwen3.5-0.8B inference prototype
 
-Status: prototype with an accepted single-model baseline. The FLA/causal-conv
-path and dynamic cache pass the current 512-token and 8K fixed-batch parity
-gates. Multiple persistent logical sessions passed the current isolation and
-FIFO lifecycle tests while sharing one model, but model calls still run on one
-GPU worker. This is not yet concurrent GPU execution, continuous batching,
-soak-proven thread safety, or robust process-level fault isolation.
+Status: accepted vLLM continuous-serving prototype on the RTX 4070 Laptop GPU.
+One shared text-only model now serves independent logical sessions through
+token-level scheduling, streaming output, bounded admission, cancellation, and
+per-session FIFO ordering. The accepted 0.50 and 0.75 VRAM profiles pass exact
+solo-versus-concurrent token parity, repeat consistency, late-request admission,
+and cancellation/recovery gates.
+
+This is not yet a production-hardening result: realistic variable-length agent
+traffic, long contexts, sustained churn, OOM recovery, and financial/tool-use
+quality remain open gates. Qwen3.5-0.8B is the fixed hardware target, so the
+project will measure and improve the harness around it while keeping capability
+claims separate from inference-mechanics results.
 
 The original Qwen3-0.6B CUDA work remains in the repository as a separate,
 architecture-specific prototype. Its head-128/GQA2 kernel does not apply to
@@ -86,7 +92,7 @@ a complete turn-boundary snapshot is restored.
 - Python 3.12.3
 - PyTorch 2.11.0+cu130
 - Transformers 5.14.1
-- vLLM 0.26.0 installed, but not used for the results below
+- vLLM 0.26.0 for the accepted continuous-serving results
 - RTX 4070 Laptop GPU, compute capability 8.9, 8,188 MiB reported VRAM
 - NVIDIA driver 591.44
 - BF16 weights and KV
@@ -124,15 +130,181 @@ installed FLA, causal-conv, and fused gated RMSNorm; `torch` selects the
 Transformers reference implementations for all three. Selection is reversible
 before layer construction, but an already-built model keeps its attached calls.
 
-## Reproducible benchmark
+## Serving direction: vLLM continuous batching
 
-The end-to-end harness records model and tokenizer hashes, hashes for every
-local source module that affects the run, package versions, actual functions
+`VLLMRuntime` is the primary serving adapter. It owns one vLLM `AsyncLLM`
+engine and lets requests from different logical sessions enter vLLM's
+token-level scheduler concurrently. Requests within one logical session are
+serialized so a later turn cannot overtake an earlier turn. The adapter also
+provides a global pending-request cap, a separate active-sequence cap,
+streaming deltas, caller-visible request IDs, cancellation before or after
+TTFT, context validation, shutdown, and adapter/engine queue telemetry.
+
+Logical sessions are admission, ordering, and telemetry records; they do not
+own private vLLM cache handles. Every turn must submit the complete tokenized
+prompt. Prefix caching, when enabled later, is vLLM-global and
+content-addressed rather than session-private. The accepted profiles deliberately
+set `enable_prefix_caching=False` and `mamba_cache_mode="none"`, and therefore
+record zero cached prompt tokens.
+
+The conservative default is:
+
+- one BF16, text-only model via `language_model_only=True`
+- 4,096-token context, four active sequences, and 2,048 batched tokens
+- FCFS scheduling with chunked prefill
+- compiled execution with CUDA graphs capped at four sequences
+- FP32 recurrent SSM state through `mamba_ssm_cache_dtype="float32"`
+- 0.50 GPU memory utilization, leaving room for desktop use and transient work
+- prefix caching off and hybrid Mamba cache mode `none`
+
+`max_sessions` limits registered logical agents, `max_num_seqs` limits
+sequences active in the engine, and `max_pending_requests` bounds admitted plus
+queued work. They are intentionally separate controls.
+
+```python
+import asyncio
+
+from transformers import AutoTokenizer
+
+from kernelcubed.vllm_runtime import VLLMRuntime
+
+
+async def main() -> None:
+    model_path = "/home/base/ai/qwen3.5-0.8b"
+    tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
+    runtime = VLLMRuntime.from_model(
+        model_path,
+        max_context=4096,
+        max_sessions=8,
+        max_num_seqs=4,
+        max_pending_requests=32,
+        gpu_memory_utilization=0.50,
+    )
+    runtime.create_session("fundamentals")
+    runtime.create_session("filings")
+    try:
+        full_prompt = tokenizer.encode(
+            "Analyze revenue quality and cite the supplied source IDs.",
+            add_special_tokens=False,
+        )
+        async for chunk in runtime.stream_generate(
+            "fundamentals",
+            full_prompt,
+            max_new_tokens=128,
+            request_id="fundamentals-turn-1",
+        ):
+            if chunk.delta_text:
+                print(chunk.delta_text, end="", flush=True)
+    finally:
+        await runtime.close()
+
+
+asyncio.run(main())
+```
+
+Callers that need cancellation before the first token should allocate a unique
+request ID before starting the stream and pass the same ID to `cancel()`.
+Closing or cancelling a consumer cleans admission state even under repeated task
+cancellation.
+
+Transformers 5.14.1 also exposes a continuous-batching manager, but its paged
+cache allocator rejects this checkpoint's `linear_attention` cache groups in
+the validated environment. Qwen3.5 has 18 recurrent/conv Gated DeltaNet layers,
+so a safe custom scheduler would need to compact and remap those states
+alongside the six layers of paged KV. vLLM 0.26 already implements this hybrid
+cache path. Building a scheduler around `model.generate()` would not expose a
+token boundary at which requests can be interleaved.
+
+### Reproduce the accepted vLLM profile
+
+```bash
+cd /home/base/KernelCubed
+PYTHONPATH=. /home/base/ai/qwen3-0.6b/.venv/bin/python \
+  -m kernelcubed.continuous_benchmark \
+  --model /home/base/ai/qwen3.5-0.8b \
+  --prompt-tokens 512 --output-tokens 32 \
+  --concurrencies 1,2,4 --warmups 1 --repeats 2 \
+  --max-context 4096 --max-num-seqs 4 \
+  --max-num-batched-tokens 2048 \
+  --gpu-memory-utilization 0.50 --compiled \
+  --probe-timeout-seconds 30 --cancellation-timeout-seconds 5 \
+  --output results/qwen35-0.8b-vllm-continuous-lowmem-bf16-rtx4070.json
+```
+
+The vLLM artifacts use schema 1 and benchmark source SHA-256
+`c390f3d92eaeda1ea7ad584c09e3585b9ff7f17a7f769ff7d9dcaa38dc29575c`.
+Both record clean commit `51cb3e9ebeffb214c90bfd3bb2133d7c07e81e23`.
+The later `e632019` commit only makes the already-tested 0.50 profile the
+default; the reproduction command remains explicit.
+
+Workload: compiled BF16 text-only vLLM, exact 512-token prompts, 32 fixed greedy
+output tokens, one warmup, two measured repeats, and concurrency 1/2/4.
+
+| vLLM GPU fraction | Whole-GPU used / free at engine ready | Median tok/s at 1 / 2 / 4 requests | Four-request speedup | Four-request TTFT p50 / p95 | Four-request mean TPOT p50 / p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.50 (default) | 5.26 / 2.50 GiB | 94.73 / 140.25 / 280.95 | 3.04x | 171.85 / 175.93 ms | 9.05 / 9.12 ms |
+| 0.75 | 7.25 / 0.51 GiB | 92.77 / 139.53 / 280.62 | 3.04x | 166.96 / 173.69 ms | 9.28 / 9.37 ms |
+
+Both profiles passed every gate and produced the same output hashes across
+repeats, solo/concurrent execution, and memory profiles. At 0.50, the
+late-admission probe delivered the short request's first token at 170.98 ms and
+finished it at 177.20 ms, before the long request completed at 666.33 ms.
+Cancellation completed in 0.61 ms and the next request succeeded. Four-request
+engine-queue p95 was 0.024 ms.
+
+The memory readings are whole-device `nvidia-smi` snapshots after engine
+construction, before benchmark warmup. They include the display and unrelated
+GPU use; they are not PyTorch allocator peaks. The 0.50 profile saved
+2,131,755,008 bytes (1.99 GiB) with no measured throughput loss, so it is the
+default. Use 0.75 only when a measured long-context cache requirement justifies
+the smaller safety margin.
+
+Artifacts:
+
+- `results/qwen35-0.8b-vllm-continuous-lowmem-bf16-rtx4070.json`
+- `results/qwen35-0.8b-vllm-continuous-bf16-rtx4070.json`
+
+The first cold vLLM compile/profile can take minutes; subsequent engine starts
+with the local compile cache were much faster. The intended deployment is an
+always-on engine, not one process per agent turn.
+
+System RAM should retain conversation history, retrieved documents, tool
+results, eval traces, and inactive tokenized prompts. Streaming active weights
+or recurrent state over PCIe on every token is likely to trade VRAM for latency
+and is not the default. A future exact session park/restore path must snapshot
+all six full-attention KV layers, 18 FP32 recurrent states, convolution states,
+positions, dtypes, devices, and synchronization metadata. Current vLLM logical
+sessions do not expose such private state to park.
+
+The accepted benchmark proves continuous admission and concurrency mechanics,
+not a representative agent workload. It uses equal 512-token prompts and
+32-token outputs. Variable prompt lengths, 256-512-token outputs, staggered
+arrivals beyond one probe, fairness, sustained cancellation churn, and 8/16/32K
+contexts remain acceptance work.
+
+### Why not a custom Qwen3.5 kernel now?
+
+The previous custom kernel targets Qwen3-0.6B head-128/GQA2 attention and cannot
+run Qwen3.5's head-256/GQA4 layers. Only six of Qwen3.5's 24 layers use full
+attention; the other 18 use Gated DeltaNet. vLLM already dispatches specialized
+hybrid-cache, GDN, and full-attention implementations and now meets the first
+concurrency goal.
+
+Custom kernel work starts only after an end-to-end profiler identifies a stable
+hot operation. A candidate should preserve exact or explicitly bounded
+long-rollout behavior and improve representative end-to-end throughput or tail
+latency by at least 15 percent. Otherwise it adds maintenance risk without
+moving the agent-serving objective.
+
+## Transformers correctness benchmark
+
+The independent Transformers harness records model and tokenizer hashes, hashes
+for every local source module that affects the run, package versions, actual functions
 attached to all 18 linear layers, GPU metadata, TTFT, inter-token latency,
 aggregate throughput, allocator peaks, reachable cache tensor storage, output
 hashes, repeat consistency, and batch-versus-serial parity.
 
-Accepted artifacts use schema 3 and benchmark source SHA-256
+Accepted Transformers artifacts use schema 3 and benchmark source SHA-256
 `b4dff949c458e7a549b048ea31ec595adbea15668e389ee6e5928e94040bcd19`.
 
 Run the optimized matrix:
@@ -218,13 +390,15 @@ device metadata, and synchronization; parking only K/V tensors is insufficient.
 
 Artifact: `results/qwen35-0.8b-hf-fla-8k-offloaded-rtx4070.json`.
 
-## Shared model runtime
+## Transformers FIFO fallback runtime
 
-`SharedModelRuntime` owns one model and a registry of independent
-`InferenceSession` caches. Callers may enqueue work concurrently. One FIFO
-worker owns model execution, so model weights are shared and unsafe overlapping
-model calls are prevented. Queued futures can be cancelled; running generation
-is not yet preemptible.
+`SharedModelRuntime` remains the Transformers correctness and
+persistent-cache fallback. It owns one model and a registry of independent
+`InferenceSession` caches. Callers may enqueue work concurrently, but one FIFO
+worker owns whole-generation model execution. It shares weights and preserves
+append-only cache reuse; it does not provide vLLM-style token-level GPU
+concurrency. Queued futures can be cancelled, while a running Transformers
+generation is not yet preemptible.
 
 ```python
 import torch
@@ -263,9 +437,23 @@ with SharedModelRuntime(
 
 The real-model smoke created two persistent sessions, reused 12 and 13 cached
 tokens on their follow-ups, and matched cold recomputation for both. Together
-with the unit tests, this establishes the current FIFO/isolation contract?not
+with the unit tests, this establishes the current FIFO/isolation contract, not
 parallel GPU inference or long-soak safety. A request queued behind another
 whole generation waited for that generation to finish.
+
+## Financial-agent evaluation scaffold
+
+The bundled `benchmarks/agent-finance-mini` suite provides eight deterministic
+offline cases for tool selection, no-tool answers, clarification, exact numeric
+types, parallel calls, source attribution, prompt-injection resistance, and
+multi-step outcomes. The strict scorer validates saved traces; it does not run
+the model or prove financial-research capability. No accepted real-model trace
+exists yet.
+
+See the [offline financial-agent evaluation guide](agent-eval.md) for the trace
+schema, exact scoring rules, immutable provenance arguments, and the current
+limitation that harness repair counts are producer-reported rather than
+independently replayed.
 
 ## Correctness and serving boundaries
 
@@ -274,56 +462,57 @@ Implemented gates:
 - nested Qwen3.5 config parsing and six-layer KV accounting
 - explicit rejection of the incompatible Qwen3 custom kernel
 - exact all-Torch-versus-FLA output hashes at 512 tokens
-- repeat consistency across every measured run in every accepted artifact
-- serial-versus-batch parity at 512 and 8K
-- actual recurrent, convolution, and gated-norm dispatch in every artifact
-- cache storage measured by reachable unique tensor storage
-- conservative recurrent-cache rewind capability
-- single-sequence session invariants and protected cache/generation options
-- shared-session state isolation, FIFO model ownership, queued cancellation,
-  capacity enforcement, and pending-session lifecycle checks
-- real-model two-session cached-versus-cold parity smoke
+- repeat consistency and serial-versus-batch parity in accepted Transformers
+  artifacts at 512 and 8K
+- actual recurrent, convolution, and gated-norm dispatch telemetry
+- conservative recurrent-cache rewind behavior
+- vLLM text-only construction, FCFS scheduling, chunked prefill, FP32 recurrent
+  state, bounded pending work, and separate active-sequence capacity
+- exact vLLM solo-versus-concurrent tokens at concurrency 1/2/4
+- token-level late admission, running cancellation, post-cancel recovery, and
+  repeated-cancellation lifecycle cleanup
+- adapter and engine queue telemetry plus whole-GPU engine-ready memory
+- strict offline trace parsing, tool schema execution, source-ID validation,
+  forbidden-call gates, and reproducibility hashes
 
 Not yet established:
 
-- continuous or in-flight token-level batching
-- variable-length batch membership and fairness
-- cooperative cancellation of a running generation
-- whole-session CPU park/restore
-- safe 32K multi-session capacity, native 262K context, or OOM recovery
-- accepted static-cache, compiled, weight-quantized, or MTP configurations
-- vLLM/SGLang end-to-end controls on this exact machine
-- long-soak cache isolation under request churn
-- model quality for financial research or tool use
+- realistic variable-length traffic, 256-512-token decodes, broad fairness, or
+  long-soak cache isolation under churn
+- safe 8/16/32K multi-session capacity, native 262K context, or OOM recovery
+- vLLM hybrid prefix caching, Mamba cache align/all modes, MTP, or quantization
+- an accepted SGLang control
+- an OpenAI-compatible long-lived serving process and orchestration harness
+- model quality for financial research, tool use, or prompt-injection defense
+- independently auditable harness repair attempts
+- accepted static/compiled Transformers cache configurations
 
 ## Next acceptance gates
 
-1. Establish minimum model viability for the intended agent: tool-schema
-   adherence, dated source attribution, deterministic calculations, table and
-   unit extraction, calibrated uncertainty, prompt-injection resistance, and
-   end-to-end financial-research task completion. Add realistic 256-512-token
-   decodes rather than relying only on the current 16/32-token mechanics runs.
-2. Benchmark vLLM text-only mode, and optionally SGLang, on this exact machine
-   with variable prompt/output lengths and staggered arrivals. Use their
-   throughput, tail latency, VRAM, and admission behavior as the control before
-   deciding how much custom scheduler work is justified.
-3. Replace whole-generation FIFO ownership with explicit prefill/decode steps,
-   length-aware continuous batching, per-session RNG, and cancellation at token
-   boundaries.
-4. Add VRAM admission using separate resident-cache and transient-prefill
-   budgets; then implement complete inactive-session snapshots to pageable or
-   capped pinned host memory.
-5. Test staggered arrivals, variable prompt lengths, batch churn, cancellation,
-   exceptions, OOM recovery, and a sustained 1/2/4/8-session soak. Measure safe
-   16K and 32K boundaries, then static cache and compilation.
-6. Measure weight-only INT8/INT4 after BF16 correctness. Do not downcast the FP32
-   recurrent state without long-rollout logit and task-quality parity. Write new
-   head-256 attention kernels only if the serving controls identify a real
-   remaining bottleneck; only six Qwen3.5 layers use full attention.
+1. Generate raw and harness traces from Qwen3.5-0.8B for the bundled financial
+   suite. Record every model attempt, tool result, output token count, latency,
+   and immutable model/runtime/config provenance. Treat failures as model or
+   prompt/harness work, not scheduler evidence.
+2. Add a realistic serving workload with variable prompt lengths, 256-512-token
+   outputs, staggered arrivals, cancellation churn, and p50/p95/p99 TTFT, TPOT,
+   completion latency, queue delay, and aggregate throughput.
+3. Run sustained 1/2/4/8-session soak tests, then measure 8/16/32K admission
+   boundaries, exceptions, engine restart, and OOM recovery with explicit
+   resident-cache, transient-prefill, and allocator safety budgets.
+4. Add the long-lived OpenAI-compatible service adapter used by the agent
+   harness. Preserve complete-prompt semantics, bounded queues, request IDs,
+   cooperative cancellation, and source/tool telemetry.
+5. Ablate vLLM prefix caching plus Mamba align/all, MTP, and weight-only INT8/INT4.
+   Keep FP32 recurrent state unless long-rollout logits and task results pass.
+6. Profile representative accepted traffic. Write a Qwen3.5-specific kernel
+   only for a demonstrated hotspot and require at least a 15 percent
+   end-to-end gain with parity.
 
 Official references:
 
 - [Qwen3.5-0.8B model card](https://huggingface.co/Qwen/Qwen3.5-0.8B)
 - [Transformers Qwen3.5 documentation](https://huggingface.co/docs/transformers/model_doc/qwen3_5)
+- [Transformers continuous batching](https://huggingface.co/docs/transformers/continuous_batching)
 - [Transformers cache documentation](https://huggingface.co/docs/transformers/v5.0.0/kv_cache)
 - [vLLM Qwen3.5 recipe](https://docs.vllm.ai/projects/recipes/en/latest/Qwen/Qwen3.5.html)
+- [vLLM AsyncLLM API](https://docs.vllm.ai/en/latest/api/vllm/v1/engine/async_llm/)

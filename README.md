@@ -22,9 +22,12 @@ backend against SDPA before reporting timings.
 
 ## Scope
 
-The Qwen3.5 track measures full-model TTFT, inter-token latency, aggregate
-throughput, cache storage, peak VRAM, dispatch identity, and exact token parity.
-It also provides a shared-weight runtime for multiple persistent logical agents.
+The Qwen3.5 track has two complementary controls. The Transformers harness
+measures full-model TTFT, inter-token latency, allocator peaks, cache storage,
+dispatch identity, and exact token parity. The vLLM runtime measures streaming
+latency, scheduler queues, aggregate throughput, whole-GPU memory at engine
+readiness, cancellation, and token-level continuous batching across independent
+agent requests.
 
 The original Qwen3-0.6B track remains a per-layer attention-kernel prototype.
 Its synthetic Q, K, and V use the checkpoint's exact geometry to isolate
@@ -34,24 +37,33 @@ Qwen3.5.
 
 ## Quick start
 
-Run the accepted Qwen3.5 full-model benchmark against the downloaded local
-checkpoint:
+Run the accepted Qwen3.5 token-level continuous-batching benchmark against the
+downloaded local checkpoint:
 
 ```bash
 cd /home/base/KernelCubed
-env LD_LIBRARY_PATH=/home/base/ai/qwen35-kernel-build/link-lib \
-  PYTHONPATH=. /home/base/ai/qwen3-0.6b/.venv/bin/python \
-  -m kernelcubed.inference_benchmark \
+PYTHONPATH=. /home/base/ai/qwen3-0.6b/.venv/bin/python \
+  -m kernelcubed.continuous_benchmark \
   --model /home/base/ai/qwen3.5-0.8b \
-  --qwen35-fast-path auto \
-  --batch-sizes 1,2,4 \
-  --prompt-tokens 512 --output-tokens 32 --max-context 4096 \
-  --warmups 1 --repeats 3
+  --prompt-tokens 512 --output-tokens 32 \
+  --concurrencies 1,2,4 --warmups 1 --repeats 2 \
+  --max-context 4096 --max-num-seqs 4 \
+  --max-num-batched-tokens 2048 \
+  --gpu-memory-utilization 0.50 --compiled \
+  --probe-timeout-seconds 30 \
+  --output results/qwen35-0.8b-vllm-continuous-lowmem-bf16-rtx4070.json
 ```
 
-See the [Qwen3.5 prototype guide](docs/qwen35-prototype.md) for the shared
-runtime API, accepted artifacts, memory policy, and exact reproduction
-commands.
+On the RTX 4070 Laptop GPU this profile passed every acceptance gate, measured
+280.95 aggregate output tokens/s at four concurrent requests (3.04x the
+sequential control), and left 2.50 GiB free after engine construction. vLLM is
+the serving default; the Transformers runtime remains the independent
+correctness and persistent-cache fallback.
+
+See the [Qwen3.5 prototype guide](docs/qwen35-prototype.md) for the runtime API,
+memory comparison, limitations, and exact results. See the
+[offline financial-agent evaluation guide](docs/agent-eval.md) for the strict
+local tool-use smoke suite and trace-scoring contract.
 
 ## Legacy Qwen3-0.6B attention benchmark
 
