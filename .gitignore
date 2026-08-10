@@ -22,5 +22,7 @@ results/*.json
 !results/qwen35-0.8b-hf-fla-bf16-rtx4070.json
 !results/qwen35-0.8b-hf-fla-8k-capacity-rtx4070.json
 !results/qwen35-0.8b-hf-fla-8k-offloaded-rtx4070.json
+!results/qwen35-0.8b-vllm-continuous-bf16-rtx4070.json
+!results/qwen35-0.8b-vllm-continuous-lowmem-bf16-rtx4070.json
 benchmarks/swebench-mini/tasks.jsonl
 results/swebench-mini/
