@@ -254,7 +254,7 @@ class ContinuousBenchmarkHelperTests(unittest.TestCase):
         self.assertEqual(config.concurrencies, (1, 2))
         self.assertFalse(config.eager)
         self.assertEqual(config.seed, 9)
-        self.assertEqual(config.gpu_memory_utilization, 0.75)
+        self.assertEqual(config.gpu_memory_utilization, 0.50)
         self.assertEqual(config.admission_long_output_tokens, 64)
 
         invalid = BenchmarkConfig(

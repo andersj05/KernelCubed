@@ -234,7 +234,7 @@ class VLLMRuntime:
         max_num_seqs: int = 4,
         max_pending_requests: int = 32,
         max_num_batched_tokens: int = 2048,
-        gpu_memory_utilization: float = 0.75,
+        gpu_memory_utilization: float = 0.50,
         cudagraph_capture_size: int = 4,
         enable_prefix_caching: bool = False,
         enforce_eager: bool = False,

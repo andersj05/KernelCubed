@@ -180,7 +180,7 @@ class VLLMRuntimeConstructionTests(unittest.TestCase):
         options = FakeAsyncLLM.received_args.options
         self.assertEqual(options["max_num_batched_tokens"], 2048)
         self.assertEqual(options["max_num_seqs"], 4)
-        self.assertEqual(options["gpu_memory_utilization"], 0.75)
+        self.assertEqual(options["gpu_memory_utilization"], 0.50)
         self.assertEqual(runtime.max_pending_requests, 32)
 
     def test_sampling_validation_rejects_invalid_controls(self) -> None:

@@ -61,7 +61,7 @@ class BenchmarkConfig:
     max_context: int = 4096
     max_num_seqs: int = 4
     max_num_batched_tokens: int = 2048
-    gpu_memory_utilization: float = 0.75
+    gpu_memory_utilization: float = 0.50
     eager: bool = True
     seed: int = 0
     admission_long_output_tokens: int = 64
@@ -997,7 +997,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-context", type=int, default=4096)
     parser.add_argument("--max-num-seqs", type=int, default=4)
     parser.add_argument("--max-num-batched-tokens", type=int, default=2048)
-    parser.add_argument("--gpu-memory-utilization", type=float, default=0.75)
+    parser.add_argument("--gpu-memory-utilization", type=float, default=0.50)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--eager", dest="eager", action="store_true")
     mode.add_argument("--compiled", dest="eager", action="store_false")
