@@ -3,7 +3,12 @@ import unittest
 
 import torch
 
-from kernelcubed.session import InferenceSession, cache_sequence_length
+from kernelcubed.session import (
+    InferenceSession,
+    cache_sequence_length,
+    crop_cache,
+    supports_cache_crop,
+)
 
 
 @dataclass
@@ -12,9 +17,22 @@ class FakeCache:
 
     def get_seq_length(self) -> int:
         return self.length
+
     def crop(self, max_length: int) -> None:
         self.length = min(self.length, max_length)
 
+
+@dataclass
+class FakeStaticLayer:
+    cumulative_length: torch.Tensor
+
+
+@dataclass
+class FakeStaticCache:
+    layers: list[FakeStaticLayer]
+
+    def crop(self, max_length: int) -> None:
+        raise AttributeError("StaticLayer has no crop")
 
 
 @dataclass
@@ -98,6 +116,21 @@ class InferenceSessionTests(unittest.TestCase):
         self.assertNotIn("cache_implementation", model.calls[1])
         self.assertNotIn("max_cache_len", model.calls[1])
         self.assertEqual(model.calls[1]["compile_config"], "compile-policy")
+
+    def test_static_cache_crop_rewinds_logical_lengths(self) -> None:
+        cache = FakeStaticCache(
+            [
+                FakeStaticLayer(torch.tensor(12)),
+                FakeStaticLayer(torch.tensor(12)),
+            ]
+        )
+
+        self.assertTrue(supports_cache_crop(cache))
+        self.assertTrue(crop_cache(cache, 7))
+        self.assertEqual(
+            [int(layer.cumulative_length) for layer in cache.layers],
+            [7, 7],
+        )
 
     def test_divergent_prompt_starts_a_fresh_cache(self) -> None:
         model = FakeModel()

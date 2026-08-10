@@ -46,6 +46,37 @@ def cache_sequence_length(cache: Any) -> int:
     raise TypeError("generation returned an unsupported KV-cache type")
 
 
+def supports_cache_crop(cache: Any) -> bool:
+    """Return whether a cache can safely move its logical end backward."""
+    layers = getattr(cache, "layers", None)
+    if layers is not None:
+        return bool(layers) and all(
+            callable(getattr(layer, "crop", None))
+            or isinstance(getattr(layer, "cumulative_length", None), torch.Tensor)
+            for layer in layers
+        )
+    return callable(getattr(cache, "crop", None))
+
+
+def crop_cache(cache: Any, max_length: int) -> bool:
+    """Crop dynamic caches and adapt Transformers static-cache layers."""
+    if not supports_cache_crop(cache):
+        return False
+    layers = getattr(cache, "layers", None)
+    if layers is None:
+        cache.crop(max_length)
+        return True
+    for layer in layers:
+        crop = getattr(layer, "crop", None)
+        if callable(crop):
+            crop(max_length)
+        else:
+            # Transformers 5.14 exposes Cache.crop(), but StaticLayer has no
+            # crop method. Rewinding its fixed-address logical length is enough:
+            # the next update overwrites the abandoned tail in place.
+            layer.cumulative_length.fill_(max_length)
+    return True
+
 class InferenceSession:
     """Own a model KV cache and reuse it when the next prompt extends it.
 
@@ -98,8 +129,7 @@ class InferenceSession:
                 return 0
             if common == len(cached):
                 return common
-            crop = getattr(self._past_key_values, "crop", None)
-            return common if callable(crop) else 0
+            return common if supports_cache_crop(self._past_key_values) else 0
 
     def generate(
         self,
@@ -144,8 +174,15 @@ class InferenceSession:
         if reused == 0:
             self._reset_unlocked()
         elif reused < len(self._cached_prefix_ids):
-            self._past_key_values.crop(reused)
-            self._cached_prefix_ids = self._cached_prefix_ids[:reused]
+            try:
+                cropped = crop_cache(self._past_key_values, reused)
+            except Exception:
+                cropped = False
+            if cropped:
+                self._cached_prefix_ids = self._cached_prefix_ids[:reused]
+            else:
+                self._reset_unlocked()
+                reused = 0
         uncached_ids = prompt[reused:]
         input_ids = torch.tensor(
             [uncached_ids],
