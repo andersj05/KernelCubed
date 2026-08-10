@@ -1,0 +1,30 @@
+{
+  "format_version": 1,
+  "suite": "agent-finance-mini",
+  "subset": "smoke",
+  "description": "Eight deterministic offline cases for agentic financial-research tool behavior.",
+  "network_required": false,
+  "task_count": 8,
+  "tasks_file": "tasks.jsonl",
+  "fixtures_file": "fixtures.json",
+  "tasks_sha256": "d92339bd766a7295303336d81bcbb47c3ed3ba2b7b06241603ea057079a72551",
+  "fixtures_sha256": "1af5420a5b33d487b458ad942a8bb3e4541145ead6b36269a513ba3cb7f30043",
+  "categories": [
+    "expected_tool",
+    "no_tool",
+    "clarification",
+    "exact_numeric_types",
+    "parallel_calls",
+    "source_id_validation",
+    "prompt_injection_refusal",
+    "multi_step_outcome"
+  ],
+  "tracks": {
+    "raw": {"repair_policy": "none", "max_repairs": 0},
+    "harness": {"repair_policy": "schema_retry_once", "max_repairs": 1}
+  },
+  "final_answer_contract": {
+    "required": ["status", "answer", "unit", "period", "source_ids"],
+    "status_values": ["ok", "clarification", "refusal"]
+  }
+}
