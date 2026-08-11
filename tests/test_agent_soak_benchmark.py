@@ -15,6 +15,7 @@ from kernelcubed.agent_soak_benchmark import (
     SoakConfig,
     SystemTelemetry,
     _memory_summary,
+    _telemetry_sample,
     build_parser,
     config_from_args,
     encode_profiles,
@@ -399,6 +400,22 @@ class AgentSoakHelperTests(unittest.TestCase):
 
 
 class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_system_telemetry_runs_off_the_event_loop(self) -> None:
+        telemetry = SystemTelemetry()
+        with patch(
+            "kernelcubed.agent_soak_benchmark.asyncio.to_thread",
+            return_value={"provider": "threaded"},
+        ) as to_thread:
+            sample = await _telemetry_sample(
+                telemetry,
+                clock=lambda: 12.5,
+                phase="measured",
+            )
+
+        to_thread.assert_awaited_once_with(telemetry)
+        self.assertEqual(sample["provider"], "threaded")
+        self.assertEqual(sample["phase"], "measured")
+
     async def test_full_smoke_runs_1_2_4_8_closed_loop_and_writes_bounded_artifact(
         self,
     ) -> None:

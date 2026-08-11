@@ -405,7 +405,14 @@ async def _telemetry_sample(
     clock: Callable[[], float],
     phase: str,
 ) -> dict[str, Any]:
-    value = provider()
+    # ``nvidia-smi`` is a subprocess and can take tens of milliseconds under
+    # WSL. Keep it off the event loop so telemetry does not inflate stream
+    # latency or delay closed-loop request admission.
+    value = (
+        await asyncio.to_thread(provider)
+        if isinstance(provider, SystemTelemetry)
+        else provider()
+    )
     if inspect.isawaitable(value):
         value = await value
     if not isinstance(value, Mapping):
