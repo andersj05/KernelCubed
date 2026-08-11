@@ -65,6 +65,42 @@ memory comparison, limitations, and exact results. See the
 [offline financial-agent evaluation guide](docs/agent-eval.md) for the strict
 local tool-use smoke suite and trace-scoring contract.
 
+## Finance-agent milestone
+
+The current milestone deliberately has two independent tracks:
+
+- `kernelcubed-agent-traces` runs Qwen with natural stopping against the
+  expectation-free finance cases. It preserves exact prompts, outputs, token
+  IDs, offline tool results, repairs, timings, and provenance in an append-only
+  event log. This measures model and harness capability.
+- `kernelcubed-agent-soak` forces deterministic 256--512-token generations
+  from 1/2/4/8 logical agents. Eight agents queue over four active engine slots
+  by default. This measures continuous scheduling, latency, fairness, cleanup,
+  and GPU/host-memory behavior; its generated text is not a quality result.
+
+Start with the CPU-tested smoke interfaces:
+
+```bash
+kernelcubed-agent-traces \
+  --track raw \
+  --model /home/base/ai/qwen3.5-0.8b \
+  --output-dir artifacts/agent-finance-raw \
+  --compiled
+
+kernelcubed-agent-soak \
+  --model /home/base/ai/qwen3.5-0.8b \
+  --output artifacts/agent-finance-soak-smoke.json \
+  --mode smoke --requests-per-agent 1 \
+  --agent-counts 1,2,4,8 --max-num-seqs 4 --compiled
+```
+
+The [orchestration handoff](docs/agent-orchestration-handoff.md) defines what a
+future agent repository can rely on and what it must own. The
+[trace contract](docs/agent-trace-schema.md) and
+[load-testing contract](docs/agent-load-testing.md) define the evidence and
+acceptance gates. Real GPU artifacts are required before either command is
+described as an accepted model-quality or sustained-serving result.
+
 ## Legacy Qwen3-0.6B attention benchmark
 
 The repository defaults this historical per-layer harness to the adjacent

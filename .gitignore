@@ -26,3 +26,4 @@ results/*.json
 !results/qwen35-0.8b-vllm-continuous-lowmem-bf16-rtx4070.json
 benchmarks/swebench-mini/tasks.jsonl
 results/swebench-mini/
+results/agent-finance-mini/
