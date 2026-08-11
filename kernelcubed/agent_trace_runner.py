@@ -935,6 +935,7 @@ async def run_trace_generation_async(
         },
     )
     case_summaries: list[dict[str, Any]] = []
+    close_attempted = False
     try:
         if tokenizer is None:
             from transformers import AutoTokenizer
@@ -978,6 +979,9 @@ async def run_trace_generation_async(
         protocol_generation_passed = all(
             summary["protocol_completed"] for summary in case_summaries
         )
+        if runtime is not None:
+            close_attempted = True
+            await runtime.close()
         events.append(
             "run_completed",
             track=config.track,
@@ -996,7 +1000,7 @@ async def run_trace_generation_async(
         )
         raise
     finally:
-        if runtime is not None:
+        if runtime is not None and not close_attempted:
             try:
                 await runtime.close()
             finally:

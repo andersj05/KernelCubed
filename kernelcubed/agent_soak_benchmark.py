@@ -45,6 +45,7 @@ from .vllm_runtime import VLLMGenerationResult, VLLMRuntime, VLLMSampling
 
 SCHEMA_VERSION = 1
 MIB = 2**20
+NVIDIA_SMI_TIMEOUT_SECONDS = 5.0
 DEFAULT_MODEL_PATH = Path("/home/base/ai/qwen3.5-0.8b")
 DEFAULT_WORKLOAD_PATH = (
     Path(__file__).resolve().parents[1]
@@ -120,13 +121,22 @@ class SystemTelemetry:
     def __init__(self) -> None:
         self._process = None
         self._psutil = None
+        self._psutil_errors: tuple[type[BaseException], ...] = (
+            OSError,
+            RuntimeError,
+        )
         try:
             import psutil
-
-            self._psutil = psutil
+        except ImportError:
+            return
+        self._psutil = psutil
+        psutil_error = getattr(psutil, "Error", None)
+        if isinstance(psutil_error, type) and issubclass(psutil_error, BaseException):
+            self._psutil_errors = (*self._psutil_errors, psutil_error)
+        try:
             self._process = psutil.Process()
-        except (ImportError, OSError):
-            pass
+        except self._psutil_errors:
+            self._process = None
 
     def _rss_bytes(self) -> int | None:
         if self._process is None:
@@ -134,7 +144,7 @@ class SystemTelemetry:
         try:
             processes = [self._process, *self._process.children(recursive=True)]
             return sum(process.memory_info().rss for process in processes)
-        except (OSError, RuntimeError):
+        except self._psutil_errors:
             return None
 
     def __call__(self) -> Mapping[str, Any]:
@@ -148,7 +158,7 @@ class SystemTelemetry:
                     self._psutil.virtual_memory().available
                 )
                 sample["system_swap_free_bytes"] = int(self._psutil.swap_memory().free)
-            except (OSError, RuntimeError):
+            except self._psutil_errors:
                 pass
         try:
             line = subprocess.run(
@@ -163,6 +173,7 @@ class SystemTelemetry:
                 check=True,
                 capture_output=True,
                 text=True,
+                timeout=NVIDIA_SMI_TIMEOUT_SECONDS,
             ).stdout.splitlines()[0]
             uuid, utilization, temperature, power, used, free, total = (
                 item.strip() for item in line.split(",")
@@ -181,7 +192,13 @@ class SystemTelemetry:
             ):
                 value = _optional_float(raw)
                 sample[key] = None if value is None else int(value * MIB)
-        except (OSError, subprocess.CalledProcessError, IndexError, ValueError):
+        except (
+            OSError,
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+            IndexError,
+            ValueError,
+        ):
             pass
         return sample
 
@@ -191,6 +208,77 @@ def _package_version(name: str) -> str | None:
         return version(name)
     except PackageNotFoundError:
         return None
+
+
+def _optional_text(value: str) -> str | None:
+    normalized = value.strip()
+    if normalized in {"", "N/A", "[N/A]", "Not Supported"}:
+        return None
+    return normalized
+
+
+def _gpu_metadata() -> dict[str, Any]:
+    """Return N/A-safe hardware identity for archival result comparison."""
+    result: dict[str, Any] = {
+        "name": None,
+        "uuid": None,
+        "driver_version": None,
+        "compute_capability": None,
+        "total_memory_bytes": None,
+        "nvidia_smi_total_memory_bytes": None,
+    }
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            properties = torch.cuda.get_device_properties(0)
+            result.update(
+                {
+                    "name": str(properties.name),
+                    "compute_capability": (
+                        f"{int(properties.major)}.{int(properties.minor)}"
+                    ),
+                    "total_memory_bytes": int(properties.total_memory),
+                }
+            )
+    except (ImportError, RuntimeError, ValueError):
+        pass
+
+    try:
+        line = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,uuid,driver_version,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=NVIDIA_SMI_TIMEOUT_SECONDS,
+        ).stdout.splitlines()[0]
+        name, uuid, driver, total_mib = (item.strip() for item in line.split(","))
+        nvidia_total = _optional_float(total_mib)
+        nvidia_total_bytes = None if nvidia_total is None else int(nvidia_total * MIB)
+        result.update(
+            {
+                "name": _optional_text(name) or result["name"],
+                "uuid": _optional_text(uuid),
+                "driver_version": _optional_text(driver),
+                "total_memory_bytes": (
+                    result["total_memory_bytes"] or nvidia_total_bytes
+                ),
+                "nvidia_smi_total_memory_bytes": nvidia_total_bytes,
+            }
+        )
+    except (
+        OSError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        IndexError,
+        ValueError,
+    ):
+        pass
+    return result
 
 
 def _sha256_text(value: str) -> str:
@@ -373,7 +461,12 @@ def encode_profiles(
     return tuple(prompts)
 
 
-def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+def _atomic_write_json(
+    path: Path,
+    payload: Mapping[str, Any],
+    *,
+    replace_existing: bool,
+) -> None:
     """Write one recoverable checkpoint without exposing a partial JSON file."""
     target = path.expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -392,7 +485,13 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, target)
+        if replace_existing:
+            os.replace(temporary, target)
+        else:
+            # The temporary file is complete and fsynced before this atomic,
+            # exclusive link. A second run cannot replace prior evidence.
+            os.link(temporary, target)
+            temporary.unlink()
         temporary = None
     finally:
         if temporary is not None:
@@ -1077,6 +1176,7 @@ async def run_soak_async(
     root = Path(__file__).resolve().parents[1]
     source_paths = (
         Path(__file__).resolve(),
+        root / "kernelcubed" / "continuous_benchmark.py",
         root / "kernelcubed" / "vllm_runtime.py",
         workload_path,
     )
@@ -1095,6 +1195,7 @@ async def run_soak_async(
         "command": sys.argv,
         "git": _git_metadata(root),
         "source_sha256": source_hashes,
+        "gpu": _gpu_metadata(),
         "model": {
             "path": str(model_path),
             "revision": _model_revision(model_path),
@@ -1145,10 +1246,18 @@ async def run_soak_async(
         "checkpoint_count": 0,
     }
 
+    output_claimed = False
+
     def checkpoint() -> None:
+        nonlocal output_claimed
         if config.output is not None:
             result["checkpoint_count"] += 1
-            _atomic_write_json(config.output, result)
+            _atomic_write_json(
+                config.output,
+                result,
+                replace_existing=output_claimed,
+            )
+            output_claimed = True
 
     checkpoint()
     factory = runtime_factory or _default_runtime_factory

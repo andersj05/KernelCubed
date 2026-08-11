@@ -14,6 +14,7 @@ from kernelcubed.agent_soak_benchmark import (
     MIB,
     SoakConfig,
     SystemTelemetry,
+    _gpu_metadata,
     _memory_summary,
     _telemetry_sample,
     build_parser,
@@ -356,7 +357,7 @@ class AgentSoakHelperTests(unittest.TestCase):
             patch(
                 "kernelcubed.agent_soak_benchmark.subprocess.run",
                 return_value=query,
-            ),
+            ) as run,
         ):
             sample = SystemTelemetry()()
 
@@ -366,6 +367,66 @@ class AgentSoakHelperTests(unittest.TestCase):
         self.assertEqual(sample["gpu_used_bytes"], 1234 * MIB)
         self.assertEqual(sample["system_available_ram_bytes"], 9_000)
         self.assertEqual(sample["system_swap_free_bytes"], 4_000)
+        self.assertEqual(run.call_args.kwargs["timeout"], 5.0)
+
+    def test_system_telemetry_tolerates_psutil_child_process_races(self) -> None:
+        class FakePsutilError(Exception):
+            pass
+
+        fake_process = SimpleNamespace(
+            children=lambda recursive: (_ for _ in ()).throw(FakePsutilError()),
+            memory_info=lambda: SimpleNamespace(rss=123),
+        )
+        fake_psutil = SimpleNamespace(
+            Error=FakePsutilError,
+            Process=lambda: fake_process,
+            virtual_memory=lambda: SimpleNamespace(available=9_000),
+            swap_memory=lambda: SimpleNamespace(free=4_000),
+        )
+        query = SimpleNamespace(stdout="GPU-test, 72, 61, 80, 1234, 6789, 8192\n")
+        with (
+            patch.dict("sys.modules", {"psutil": fake_psutil}),
+            patch(
+                "kernelcubed.agent_soak_benchmark.subprocess.run",
+                return_value=query,
+            ),
+        ):
+            sample = SystemTelemetry()()
+
+        self.assertIsNone(sample["host_rss_bytes"])
+        self.assertEqual(sample["gpu_uuid"], "GPU-test")
+        self.assertEqual(sample["gpu_used_bytes"], 1234 * MIB)
+
+    def test_gpu_metadata_is_complete_and_na_safe(self) -> None:
+        properties = SimpleNamespace(
+            name="Fake RTX",
+            major=8,
+            minor=9,
+            total_memory=8_000 * MIB,
+        )
+        fake_torch = SimpleNamespace(
+            cuda=SimpleNamespace(
+                is_available=lambda: True,
+                get_device_properties=lambda index: properties,
+            )
+        )
+        query = SimpleNamespace(stdout="[N/A], GPU-test, [N/A], Not Supported\n")
+        with (
+            patch.dict("sys.modules", {"torch": fake_torch}),
+            patch(
+                "kernelcubed.agent_soak_benchmark.subprocess.run",
+                return_value=query,
+            ) as run,
+        ):
+            metadata = _gpu_metadata()
+
+        self.assertEqual(metadata["name"], "Fake RTX")
+        self.assertEqual(metadata["uuid"], "GPU-test")
+        self.assertIsNone(metadata["driver_version"])
+        self.assertEqual(metadata["compute_capability"], "8.9")
+        self.assertEqual(metadata["total_memory_bytes"], 8_000 * MIB)
+        self.assertIsNone(metadata["nvidia_smi_total_memory_bytes"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 5.0)
 
     def test_memory_summary_gates_headroom_available_ram_and_drift(self) -> None:
         config = SoakConfig(
@@ -400,6 +461,22 @@ class AgentSoakHelperTests(unittest.TestCase):
 
 
 class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.gpu_metadata = {
+            "name": "Fake RTX",
+            "uuid": "GPU-fake",
+            "driver_version": "test-driver",
+            "compute_capability": "8.9",
+            "total_memory_bytes": 8_000 * MIB,
+            "nvidia_smi_total_memory_bytes": 8_000 * MIB,
+        }
+        patcher = patch(
+            "kernelcubed.agent_soak_benchmark._gpu_metadata",
+            return_value=self.gpu_metadata,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     async def test_system_telemetry_runs_off_the_event_loop(self) -> None:
         telemetry = SystemTelemetry()
         with patch(
@@ -464,9 +541,41 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             artifact_text = (root / "soak.json").read_text(encoding="utf-8")
             artifact = json.loads(artifact_text)
             self.assertTrue(artifact["acceptance_passed"])
+            self.assertEqual(artifact["gpu"], self.gpu_metadata)
+            self.assertIn(
+                "kernelcubed/continuous_benchmark.py",
+                artifact["source_sha256"],
+            )
             self.assertGreater(artifact["checkpoint_count"], 5)
             self.assertNotIn("RAW OUTPUT MUST NOT ENTER ARTIFACT", artifact_text)
             self.assertNotIn('"output_ids"', artifact_text)
+            self.assertFalse(list(root.glob(".soak.json.*.tmp")))
+
+    async def test_existing_output_is_never_overwritten_or_constructed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "soak.json"
+            output.write_text("prior immutable evidence\n", encoding="utf-8")
+            runtime_factory_calls = []
+
+            def runtime_factory(config):
+                runtime_factory_calls.append(config)
+                return FakeSoakRuntime()
+
+            with self.assertRaises(FileExistsError):
+                await run_soak_async(
+                    make_config(root),
+                    tokenizer=FakeTokenizer(),
+                    runtime_factory=runtime_factory,
+                    telemetry_provider=FakeTelemetry(),
+                    sleeper=RecordingSleeper(),
+                )
+
+            self.assertEqual(
+                output.read_text(encoding="utf-8"),
+                "prior immutable evidence\n",
+            )
+            self.assertEqual(runtime_factory_calls, [])
             self.assertFalse(list(root.glob(".soak.json.*.tmp")))
 
     async def test_hash_mismatch_and_non_length_finish_fail_tier_gates(self) -> None:

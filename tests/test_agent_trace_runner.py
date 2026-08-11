@@ -635,6 +635,29 @@ def test_startup_failure_preserves_partial_terminal_event_log(
     assert not (config.output_dir / "run.json").exists()
 
 
+def test_close_failure_records_run_failed_without_run_completed(tmp_path: Path) -> None:
+    class CloseFailureRuntime(FakeRuntime):
+        async def close(self) -> None:
+            self.closed = True
+            raise RuntimeError("close failed")
+
+    manifest, model = _write_suite(tmp_path, [_case(max_turns=1)])
+    config = _config(tmp_path, manifest, model, track="raw")
+    runtime = CloseFailureRuntime([_final()])
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        _run(config, FakeTokenizer(), runtime)
+
+    events = _jsonl(config.output_dir / "events.jsonl")
+    kinds = [event["kind"] for event in events]
+    assert kinds[-1] == "run_failed"
+    assert "run_completed" not in kinds
+    assert events[-1]["error_type"] == "RuntimeError"
+    assert events[-1]["error_message"] == "close failed"
+    assert runtime.closed is True
+    assert not (config.output_dir / "run.json").exists()
+
+
 def test_event_writer_is_exclusive_and_fsyncs_jsonl(tmp_path: Path) -> None:
     path = tmp_path / "events.jsonl"
     writer = AppendOnlyEventWriter(path, "run")
