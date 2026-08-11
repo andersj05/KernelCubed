@@ -758,6 +758,28 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('"output_ids"', artifact_text)
             self.assertFalse(list(root.glob(".soak.json.*.tmp")))
 
+    async def test_one_active_slot_skips_late_admission_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = FakeSoakRuntime(max_num_seqs=1)
+            result = await run_soak_async(
+                make_config(
+                    root,
+                    agent_counts=(2,),
+                    max_num_seqs=1,
+                ),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _, selected=runtime: selected,
+                telemetry_provider=FakeTelemetry(),
+                sleeper=RecordingSleeper(),
+            )
+
+            self.assertTrue(result["acceptance_passed"])
+            tier = result["tiers"][0]
+            self.assertEqual(tier["load_classification"], "queued_overload")
+            self.assertFalse(tier["late_admission"]["applicable"])
+            self.assertTrue(tier["gates"]["late_admission"])
+
     async def test_existing_output_is_never_overwritten_or_constructed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

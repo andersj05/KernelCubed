@@ -877,7 +877,8 @@ def _summarize_tier(
         and row["turn_index"] == 0
         and row["first_token_at_offset_seconds"] is not None
     ]
-    late_admission_observed = agents == 1 or bool(
+    late_admission_applicable = agents > 1 and max_num_seqs > 1
+    late_admission_observed = not late_admission_applicable or bool(
         anchor is not None and any(value < anchor for value in late_first_tokens)
     )
     request_fairness = _jain_index(request_counts)
@@ -928,7 +929,7 @@ def _summarize_tier(
         "request_fairness_jain": request_fairness,
         "output_token_fairness_jain": token_fairness,
         "late_admission": {
-            "applicable": agents > 1,
+            "applicable": late_admission_applicable,
             "observed": late_admission_observed,
             "definition": (
                 "a staggered agent's first token arrived before agent zero's first "
