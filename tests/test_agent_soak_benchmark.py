@@ -665,6 +665,7 @@ class AgentSoakHelperTests(unittest.TestCase):
         self.assertFalse(summary["gates"]["host_available_ram"])
         self.assertFalse(summary["gates"]["gpu_memory_drift"])
         self.assertFalse(summary["gates"]["host_memory_drift"])
+        self.assertNotIn("samples", summary)
 
 
 class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
@@ -718,7 +719,16 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
                 sleeper=sleeper,
             )
 
+            self.assertEqual(result["schema_version"], 2)
+            self.assertTrue(result["operational_passed"])
+            self.assertTrue(result["bitwise_reproducibility_passed"])
             self.assertTrue(result["acceptance_passed"])
+            self.assertTrue(result["gates"]["operational_passed"])
+            self.assertTrue(result["gates"]["bitwise_reproducibility_passed"])
+            self.assertTrue(all(tier["operational_passed"] for tier in result["tiers"]))
+            self.assertTrue(
+                all(tier["bitwise_reproducibility_passed"] for tier in result["tiers"])
+            )
             self.assertEqual([tier["agents"] for tier in result["tiers"]], [1, 2, 4, 8])
             self.assertEqual(
                 [tier["request_count"] for tier in result["tiers"]], [1, 2, 4, 8]
@@ -744,10 +754,24 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(
                 result["memory"]["sample_count"], config.max_telemetry_samples
             )
+            self.assertNotIn("samples", result["memory"])
+            self.assertEqual(
+                result["memory"]["sample_count"],
+                len(result["telemetry"]["samples"]),
+            )
 
             artifact_text = (root / "soak.json").read_text(encoding="utf-8")
             artifact = json.loads(artifact_text)
+            self.assertEqual(artifact["schema_version"], 2)
+            self.assertTrue(artifact["operational_passed"])
+            self.assertTrue(artifact["bitwise_reproducibility_passed"])
             self.assertTrue(artifact["acceptance_passed"])
+            self.assertIn("samples", artifact["telemetry"])
+            self.assertNotIn("samples", artifact["memory"])
+            self.assertEqual(
+                artifact["telemetry"]["sample_count"],
+                len(artifact["telemetry"]["samples"]),
+            )
             self.assertEqual(artifact["gpu"], self.gpu_metadata)
             self.assertIn(
                 "kernelcubed/continuous_benchmark.py",
@@ -827,6 +851,48 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(tier["gates"]["solo_golden_parity"])
             self.assertFalse(tier["gates"]["length_finish_reason"])
             self.assertEqual(tier["goodput_output_tokens_per_second"], 0)
+
+    async def test_hash_mismatch_only_fails_bitwise_reproducibility(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = await run_soak_async(
+                make_config(root, agent_counts=(2,)),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _: FakeSoakRuntime(mismatch_tier=True),
+                telemetry_provider=FakeTelemetry(),
+                sleeper=RecordingSleeper(),
+            )
+
+            tier = result["tiers"][0]
+            self.assertTrue(tier["operational_passed"])
+            self.assertFalse(tier["bitwise_reproducibility_passed"])
+            self.assertFalse(tier["passed"])
+            self.assertTrue(result["operational_passed"])
+            self.assertFalse(result["bitwise_reproducibility_passed"])
+            self.assertFalse(result["acceptance_passed"])
+            self.assertTrue(result["gates"]["all_tiers_operational"])
+            self.assertFalse(result["gates"]["all_tiers"])
+
+    async def test_non_length_finish_only_fails_operational_result(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = await run_soak_async(
+                make_config(root, agent_counts=(2,)),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _: FakeSoakRuntime(tier_finish_reason="stop"),
+                telemetry_provider=FakeTelemetry(),
+                sleeper=RecordingSleeper(),
+            )
+
+            tier = result["tiers"][0]
+            self.assertFalse(tier["operational_passed"])
+            self.assertTrue(tier["bitwise_reproducibility_passed"])
+            self.assertFalse(tier["passed"])
+            self.assertFalse(result["operational_passed"])
+            self.assertTrue(result["bitwise_reproducibility_passed"])
+            self.assertFalse(result["acceptance_passed"])
+            self.assertFalse(result["gates"]["all_tiers_operational"])
+            self.assertFalse(result["gates"]["all_tiers"])
 
     async def test_request_error_and_undrained_queue_are_explicit_failures(
         self,
@@ -974,22 +1040,101 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_configured_thermal_cutoff_requires_numeric_temperature(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            runtime = FakeSoakRuntime(delay_seconds=0.02)
             result = await run_soak_async(
                 make_config(
                     root,
                     agent_counts=(1,),
+                    requests_per_agent=3,
+                    telemetry_interval_seconds=0.001,
                     max_gpu_temperature_c=82.0,
                 ),
                 tokenizer=FakeTokenizer(),
-                runtime_factory=lambda _: FakeSoakRuntime(),
+                runtime_factory=lambda _, selected=runtime: selected,
                 telemetry_provider=MissingTemperatureTelemetry(),
                 sleeper=RecordingSleeper(),
             )
 
+            self.assertEqual(result["status"], "temperature_telemetry_failure")
+            self.assertFalse(result["operational_passed"])
             self.assertFalse(result["acceptance_passed"])
+            self.assertTrue(result["shutdown_complete"])
+            self.assertTrue(runtime.closed)
             self.assertFalse(result["gates"]["gpu_temperature_available"])
             self.assertTrue(result["gates"]["thermal_limit_not_reached"])
+            self.assertFalse(result["gates"]["temperature_telemetry_valid"])
+            self.assertFalse(result["thermal_limit"]["triggered"])
             self.assertIsNone(result["thermal_limit"]["observed_max_gpu_temperature_c"])
+            failure = result["temperature_telemetry_failure"]
+            self.assertTrue(failure["triggered"])
+            self.assertEqual(failure["reason"], "missing_temperature")
+            self.assertEqual(failure["phase"], "tier_1_agents")
+            self.assertIsNone(failure["offending_sample"]["gpu_temperature_c"])
+            self.assertEqual(
+                failure["error"]["reason"],
+                "missing_temperature",
+            )
+            self.assertIn(failure["error"], result["telemetry_errors"])
+            self.assertEqual(
+                result["tiers"][0]["end_reasons"],
+                {"0": "temperature_telemetry_failure"},
+            )
+            self.assertEqual(result["queue_at_shutdown"]["adapter_queue_depth"], 0)
+
+            artifact = json.loads((root / "soak.json").read_text(encoding="utf-8"))
+            self.assertEqual(artifact["status"], "temperature_telemetry_failure")
+            self.assertEqual(
+                artifact["temperature_telemetry_failure"]["reason"],
+                "missing_temperature",
+            )
+            self.assertNotIn("samples", artifact["memory"])
+            self.assertIn("samples", artifact["telemetry"])
+
+    async def test_nonfinite_temperature_fails_closed_with_valid_json(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = FakeSoakRuntime(delay_seconds=0.02)
+            telemetry = TierThermalTelemetry(
+                runtime,
+                trigger_temperature_c=float("nan"),
+            )
+            result = await run_soak_async(
+                make_config(
+                    root,
+                    agent_counts=(1,),
+                    requests_per_agent=3,
+                    telemetry_interval_seconds=0.001,
+                    max_gpu_temperature_c=82.0,
+                ),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _, selected=runtime: selected,
+                telemetry_provider=telemetry,
+                sleeper=RecordingSleeper(),
+            )
+
+            self.assertEqual(result["status"], "temperature_telemetry_failure")
+            self.assertFalse(result["gates"]["temperature_telemetry_valid"])
+            self.assertTrue(result["gates"]["thermal_limit_not_reached"])
+            failure = result["temperature_telemetry_failure"]
+            self.assertEqual(failure["reason"], "nonfinite_temperature")
+            offending = failure["offending_sample"]
+            self.assertIsNone(offending["gpu_temperature_c"])
+            self.assertEqual(offending["invalid_gpu_temperature_c"], "nan")
+            self.assertEqual(
+                failure["error"]["reason"],
+                "nonfinite_temperature",
+            )
+            self.assertIn(failure["error"], result["telemetry_errors"])
+
+            artifact_text = (root / "soak.json").read_text(encoding="utf-8")
+            self.assertNotIn("NaN", artifact_text)
+            artifact = json.loads(artifact_text)
+            self.assertEqual(
+                artifact["temperature_telemetry_failure"]["offending_sample"][
+                    "invalid_gpu_temperature_c"
+                ],
+                "nan",
+            )
 
     async def test_cooldown_waits_for_observed_stable_resume_window(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1061,6 +1206,9 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
                 "interrupted",
             )
             artifact = json.loads((root / "soak.json").read_text(encoding="utf-8"))
+            self.assertEqual(artifact["schema_version"], 2)
+            self.assertIn("samples", artifact["telemetry"])
+            self.assertNotIn("samples", artifact["memory"])
             self.assertEqual(artifact["cooldowns"][0]["status"], "interrupted")
             self.assertEqual(artifact["in_progress"]["status"], "interrupted")
 
@@ -1139,6 +1287,8 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(tier["gates"]["completed_expected_requests"])
             self.assertFalse(result["gates"]["execution_completed"])
             self.assertFalse(result["gates"]["thermal_limit_not_reached"])
+            self.assertTrue(result["gates"]["temperature_telemetry_valid"])
+            self.assertFalse(result["temperature_telemetry_failure"]["triggered"])
             self.assertEqual(
                 result["thermal_limit"]["trigger_sample"]["gpu_temperature_c"],
                 75.0,

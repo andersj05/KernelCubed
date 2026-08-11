@@ -45,7 +45,7 @@ from .continuous_benchmark import (
 )
 from .vllm_runtime import VLLMGenerationResult, VLLMRuntime, VLLMSampling
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MIB = 2**20
 NVIDIA_SMI_TIMEOUT_SECONDS = 5.0
 DEFAULT_MODEL_PATH = Path("/home/base/ai/qwen3.5-0.8b")
@@ -908,6 +908,10 @@ def _summarize_tier(
         "request_fairness": request_fairness >= min_fairness,
         "late_admission": late_admission_observed,
     }
+    bitwise_reproducibility_passed = bool(gates["solo_golden_parity"])
+    operational_passed = all(
+        passed for name, passed in gates.items() if name != "solo_golden_parity"
+    )
     return {
         "agents": agents,
         "engine_active_sequence_slots": max_num_seqs,
@@ -958,7 +962,9 @@ def _summarize_tier(
         "end_reasons": {str(key): value for key, value in end_reasons.items()},
         "queue_after_tier": dict(queue_state),
         "gates": gates,
-        "passed": all(gates.values()),
+        "operational_passed": operational_passed,
+        "bitwise_reproducibility_passed": bitwise_reproducibility_passed,
+        "passed": operational_passed and bitwise_reproducibility_passed,
     }
 
 
@@ -1319,7 +1325,6 @@ def _memory_summary(
         "host_memory_drift_bytes": host_drift,
         "sample_count": len(samples),
         "dropped_sample_count": dropped_samples,
-        "samples": list(samples),
         "gates": gates,
         "passed": all(gates.values()),
     }
@@ -1450,9 +1455,22 @@ async def run_soak_async(
             ),
             "request_fairness_jain": "Jain index over completed requests per agent",
             "output_token_fairness_jain": "Jain index over output tokens per agent",
+            "operational_passed": (
+                "all lifecycle, serving, length, fairness, memory, thermal, and "
+                "cooldown gates except exact solo-golden output-hash parity"
+            ),
+            "bitwise_reproducibility_passed": (
+                "all measured tier output-token hashes exactly match shape-one "
+                "solo goldens"
+            ),
+            "acceptance_passed": (
+                "conjunction of operational_passed and bitwise_reproducibility_passed"
+            ),
         },
         "tiers": [],
         "checkpoint_count": 0,
+        "operational_passed": None,
+        "bitwise_reproducibility_passed": None,
     }
 
     output_claimed = False
@@ -1480,6 +1498,14 @@ async def run_soak_async(
         "triggered": False,
         "observed_max_gpu_temperature_c": None,
         "trigger_sample": None,
+    }
+    result["temperature_telemetry_failure"] = {
+        "fail_closed_during_measured_tiers": (config.max_gpu_temperature_c is not None),
+        "triggered": False,
+        "reason": None,
+        "phase": None,
+        "offending_sample": None,
+        "error": None,
     }
 
     def checkpoint() -> None:
@@ -1540,29 +1566,115 @@ async def run_soak_async(
 
     checkpoint()
 
+    def measured_tier_phase(sample_phase: str) -> bool:
+        return sample_phase.startswith("tier_") and sample_phase.endswith("_agents")
+
+    def trigger_temperature_telemetry_failure(
+        *,
+        sample_phase: str,
+        reason: str,
+        offending_sample: Mapping[str, Any] | None,
+        error: Mapping[str, str],
+    ) -> bool:
+        nonlocal terminal_status
+        failure = result["temperature_telemetry_failure"]
+        if (
+            config.max_gpu_temperature_c is None
+            or not measured_tier_phase(sample_phase)
+            or failure["triggered"]
+        ):
+            return False
+        retained_error = dict(error)
+        if len(telemetry_errors) < 32:
+            telemetry_errors.append(retained_error)
+        failure.update(
+            {
+                "triggered": True,
+                "reason": reason,
+                "phase": sample_phase,
+                "offending_sample": (
+                    dict(offending_sample) if offending_sample is not None else None
+                ),
+                "error": retained_error,
+            }
+        )
+        thermal_stop.set()
+        if terminal_status is None:
+            terminal_status = "temperature_telemetry_failure"
+        result["status"] = terminal_status
+        result["shutdown_complete"] = False
+        phase["name"] = "temperature_telemetry_failure_triggered"
+        result["phase"] = phase["name"]
+        checkpoint()
+        return True
+
     async def take_sample(sample_phase: str) -> dict[str, Any] | None:
         nonlocal dropped_samples, observed_max_temperature_c
         nonlocal terminal_status, thermal_trigger_sample
         try:
             sample = await _telemetry_sample(provider, clock=clock, phase=sample_phase)
         except Exception as exc:  # noqa: BLE001 - telemetry failure is an artifact gate
-            if len(telemetry_errors) < 32:
-                telemetry_errors.append(
-                    {"type": type(exc).__name__, "message": str(exc)[:512]}
+            error = {
+                "type": type(exc).__name__,
+                "message": str(exc)[:512],
+                "phase": sample_phase,
+                "reason": "sampling_error",
+            }
+            if (
+                not trigger_temperature_telemetry_failure(
+                    sample_phase=sample_phase,
+                    reason="sampling_error",
+                    offending_sample=None,
+                    error=error,
                 )
+                and len(telemetry_errors) < 32
+            ):
+                telemetry_errors.append(error)
             return None
+
+        temperature = sample.get("gpu_temperature_c")
+        invalid_temperature_reason: str | None = None
+        if temperature is None:
+            measured = None
+            invalid_temperature_reason = "missing_temperature"
+        else:
+            try:
+                measured = float(temperature)
+            except (TypeError, ValueError):
+                measured = None
+                invalid_temperature_reason = "non_numeric_temperature"
+            else:
+                if not math.isfinite(measured):
+                    measured = None
+                    invalid_temperature_reason = "nonfinite_temperature"
+        if invalid_temperature_reason is not None and temperature is not None:
+            sample = dict(sample)
+            sample["gpu_temperature_c"] = None
+            sample["invalid_gpu_temperature_c"] = repr(temperature)[:512]
+
         if len(telemetry_samples) < config.max_telemetry_samples:
             telemetry_samples.append(sample)
         else:
             dropped_samples += 1
 
         cooldown_resume.observe(sample)
-        temperature = sample.get("gpu_temperature_c")
-        try:
-            measured = None if temperature is None else float(temperature)
-        except (TypeError, ValueError):
-            measured = None
-        if measured is not None and math.isfinite(measured):
+        if invalid_temperature_reason is not None:
+            error = {
+                "type": "TemperatureTelemetryError",
+                "message": (
+                    "gpu_temperature_c was missing, non-numeric, or non-finite "
+                    "during telemetry sampling"
+                ),
+                "phase": sample_phase,
+                "reason": invalid_temperature_reason,
+            }
+            trigger_temperature_telemetry_failure(
+                sample_phase=sample_phase,
+                reason=invalid_temperature_reason,
+                offending_sample=sample,
+                error=error,
+            )
+        elif measured is not None:
             observed_max_temperature_c = (
                 measured
                 if observed_max_temperature_c is None
@@ -1599,7 +1711,7 @@ async def run_soak_async(
             await sleeper(config.telemetry_interval_seconds)
 
     def admission_stop_reason() -> str | None:
-        return "thermal_limit" if thermal_stop.is_set() else None
+        return terminal_status if thermal_stop.is_set() else None
 
     sampling = VLLMSampling(temperature=0.0, seed=config.seed, ignore_eos=True)
     execution_error: dict[str, str] | None = None
@@ -1821,6 +1933,13 @@ async def run_soak_async(
             else:
                 result["shutdown_complete"] = True
 
+    tiers_complete = len(result["tiers"]) == len(config.agent_counts)
+    all_tiers_operational = tiers_complete and all(
+        tier["operational_passed"] for tier in result["tiers"]
+    )
+    bitwise_reproducibility_passed = tiers_complete and all(
+        tier["bitwise_reproducibility_passed"] for tier in result["tiers"]
+    )
     result["memory"] = _memory_summary(
         baseline=baseline,
         final=final_sample,
@@ -1832,11 +1951,11 @@ async def run_soak_async(
     result["gates"] = {
         "execution_completed": execution_error is None
         and terminal_status is None
-        and len(result["tiers"]) == len(config.agent_counts),
+        and tiers_complete,
         "warmup": bool(result.get("warmup_passed")),
         "solo_goldens": bool(result.get("solo_goldens_passed")),
-        "all_tiers": len(result["tiers"]) == len(config.agent_counts)
-        and all(tier["passed"] for tier in result["tiers"]),
+        "all_tiers": tiers_complete and all(tier["passed"] for tier in result["tiers"]),
+        "all_tiers_operational": all_tiers_operational,
         **{
             f"memory_{name}": passed
             for name, passed in result["memory"]["gates"].items()
@@ -1850,15 +1969,33 @@ async def run_soak_async(
             observed_max_temperature_c is not None
         )
     if config.max_gpu_temperature_c is not None:
-        result["gates"]["thermal_limit_not_reached"] = not thermal_stop.is_set()
+        result["gates"]["thermal_limit_not_reached"] = not result["thermal_limit"][
+            "triggered"
+        ]
+        result["gates"]["temperature_telemetry_valid"] = not result[
+            "temperature_telemetry_failure"
+        ]["triggered"]
     if config.cooldown_resume_max_gpu_temperature_c is not None:
         result["gates"]["cooldown_resume_satisfied"] = len(result["cooldowns"]) == len(
             config.agent_counts
         ) and all(row["resume_condition"]["satisfied"] for row in result["cooldowns"])
-    result["acceptance_passed"] = terminal_status is None and all(
-        result["gates"].values()
+    operational_passed = terminal_status is None and all(
+        passed for name, passed in result["gates"].items() if name != "all_tiers"
     )
-    if terminal_status in {"thermal_limit", "interrupted"}:
+    result["operational_passed"] = operational_passed
+    result["bitwise_reproducibility_passed"] = bitwise_reproducibility_passed
+    result["gates"].update(
+        {
+            "operational_passed": operational_passed,
+            "bitwise_reproducibility_passed": bitwise_reproducibility_passed,
+        }
+    )
+    result["acceptance_passed"] = operational_passed and bitwise_reproducibility_passed
+    if terminal_status in {
+        "thermal_limit",
+        "temperature_telemetry_failure",
+        "interrupted",
+    }:
         result["status"] = terminal_status
         result["phase"] = terminal_status
     elif result["acceptance_passed"]:
