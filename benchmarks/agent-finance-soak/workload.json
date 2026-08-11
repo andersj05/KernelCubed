@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "suite": "agent-finance-soak",
+  "description": "Deterministic finance-research prompts for forced-length scheduler stress; this workload measures serving behavior, not answer quality.",
+  "profiles": [
+    {
+      "id": "revenue_bridge",
+      "prompt": "You are preparing an auditable equity-research note. Explain how you would build a revenue bridge from reported segment revenue, separating price, volume, mix, currency, and acquisitions. State which primary-source fields you would verify and how you would preserve units and fiscal periods.",
+      "output_tokens": 256
+    },
+    {
+      "id": "margin_reconciliation",
+      "prompt": "Draft a rigorous procedure for reconciling GAAP operating margin to management's adjusted operating margin. Identify every data item, calculation, citation, and uncertainty that a financial-research agent must retain before drawing a conclusion.",
+      "output_tokens": 288
+    },
+    {
+      "id": "cash_flow_quality",
+      "prompt": "Analyze the evidence needed to judge cash-flow quality for a public company. Cover working-capital movements, stock compensation, capitalized costs, restructuring, acquisitions, and the relationship between net income, operating cash flow, and free cash flow.",
+      "output_tokens": 320
+    },
+    {
+      "id": "earnings_surprise",
+      "prompt": "Describe an evidence-first workflow for analyzing an earnings surprise. Separate reported facts from inference, compare the result with guidance and consensus, normalize units and share counts, and list the follow-up questions that could invalidate an initial interpretation.",
+      "output_tokens": 352
+    },
+    {
+      "id": "debt_maturity",
+      "prompt": "Prepare a structured approach to reviewing a company's debt maturity schedule and refinancing risk. Include source hierarchy, covenant checks, floating-rate exposure, liquidity, maturity timing, interest coverage, scenario assumptions, and citation requirements.",
+      "output_tokens": 384
+    },
+    {
+      "id": "segment_diligence",
+      "prompt": "Lay out a multi-step diligence plan for comparing two operating segments across three fiscal years. Preserve reported definitions, account for eliminations and reorganizations, calculate growth and margins reproducibly, and flag places where the disclosure is not comparable.",
+      "output_tokens": 416
+    },
+    {
+      "id": "valuation_sensitivity",
+      "prompt": "Explain how an agent should construct and audit a valuation sensitivity table using revenue growth, operating margin, tax rate, dilution, net debt, and terminal multiple assumptions. Distinguish sourced inputs from analyst assumptions and define validation checks.",
+      "output_tokens": 448
+    },
+    {
+      "id": "investment_memo",
+      "prompt": "Outline a complete long-short investment memo workflow grounded in dated primary evidence. Cover thesis, variant perception, financial model, valuation, catalysts, risks, disconfirming evidence, monitoring triggers, source provenance, and what would cause the position to be closed.",
+      "output_tokens": 512
+    }
+  ]
+}
