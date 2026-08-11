@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import signal
 import tempfile
 import time
 import unittest
@@ -14,8 +15,12 @@ from kernelcubed.agent_soak_benchmark import (
     MIB,
     SoakConfig,
     SystemTelemetry,
+    WorkloadProfile,
+    _CooldownResumeTracker,
     _gpu_metadata,
     _memory_summary,
+    _run_cli_async,
+    _run_tier,
     _telemetry_sample,
     build_parser,
     config_from_args,
@@ -24,7 +29,11 @@ from kernelcubed.agent_soak_benchmark import (
     run_soak_async,
     validate_config,
 )
-from kernelcubed.vllm_runtime import VLLMGenerationResult, VLLMSessionStatus
+from kernelcubed.vllm_runtime import (
+    VLLMGenerationResult,
+    VLLMSampling,
+    VLLMSessionStatus,
+)
 
 
 class FakeTokenizer:
@@ -64,12 +73,39 @@ class StaticClock:
         return self.value
 
 
+class StepClock:
+    def __init__(self, step: float = 10.0) -> None:
+        self.value = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        value = self.value
+        self.value += self.step
+        return value
+
+
 class RecordingSleeper:
     def __init__(self) -> None:
         self.delays: list[float] = []
 
     async def __call__(self, delay: float) -> None:
         self.delays.append(delay)
+        await asyncio.sleep(min(delay, 0.001))
+
+
+class BlockingCooldownSleeper(RecordingSleeper):
+    def __init__(self, cooldown_seconds: float) -> None:
+        super().__init__()
+        self.cooldown_seconds = cooldown_seconds
+        self.cooldown_started = asyncio.Event()
+        self._release_cooldown = asyncio.Event()
+
+    async def __call__(self, delay: float) -> None:
+        self.delays.append(delay)
+        if delay == self.cooldown_seconds:
+            self.cooldown_started.set()
+            await self._release_cooldown.wait()
+            return
         await asyncio.sleep(min(delay, 0.001))
 
 
@@ -99,6 +135,13 @@ class FakeTelemetry:
             "system_available_ram_bytes": self.host_available_bytes,
             "system_swap_free_bytes": 4_000 * MIB,
         }
+
+
+class MissingTemperatureTelemetry(FakeTelemetry):
+    def __call__(self) -> dict[str, object]:
+        sample = super().__call__()
+        sample["gpu_temperature_c"] = None
+        return sample
 
 
 class FakeSoakRuntime:
@@ -253,10 +296,13 @@ class TierThermalTelemetry(FakeTelemetry):
         runtime: FakeSoakRuntime,
         *,
         trigger_temperature_c: float,
+        post_trigger_temperature_c: float | None = None,
     ) -> None:
         super().__init__()
         self.runtime = runtime
         self.trigger_temperature_c = trigger_temperature_c
+        self.post_trigger_temperature_c = post_trigger_temperature_c
+        self.tier_samples = 0
 
     def __call__(self) -> dict[str, object]:
         sample = super().__call__()
@@ -264,7 +310,12 @@ class TierThermalTelemetry(FakeTelemetry):
             request_id.startswith("soak-1-agent-")
             for _, request_id, _ in self.runtime.requests
         ):
-            sample["gpu_temperature_c"] = self.trigger_temperature_c
+            sample["gpu_temperature_c"] = (
+                self.trigger_temperature_c
+                if self.tier_samples == 0 or self.post_trigger_temperature_c is None
+                else self.post_trigger_temperature_c
+            )
+            self.tier_samples += 1
         return sample
 
 
@@ -307,6 +358,42 @@ class BlockingSecondTierRuntime(FakeSoakRuntime):
 class FailingCloseRuntime(FakeSoakRuntime):
     async def close(self) -> None:
         raise RuntimeError("injected close failure")
+
+
+class InjectedWorkerAbort(BaseException):
+    pass
+
+
+class BaseExceptionSiblingRuntime:
+    def __init__(self) -> None:
+        self.peer_started = asyncio.Event()
+        self._release_peer = asyncio.Event()
+        self.pending = 0
+        self.peer_cancelled = False
+
+    async def generate(
+        self,
+        session_id,
+        prompt_ids,
+        *,
+        max_new_tokens,
+        sampling,
+        request_id,
+    ) -> VLLMGenerationResult:
+        del session_id, prompt_ids, max_new_tokens, sampling
+        if "agent-1-" in request_id:
+            self.pending += 1
+            self.peer_started.set()
+            try:
+                await self._release_peer.wait()
+            except asyncio.CancelledError:
+                self.peer_cancelled = True
+                raise
+            finally:
+                self.pending -= 1
+            raise AssertionError("peer unexpectedly resumed")
+        await self.peer_started.wait()
+        raise InjectedWorkerAbort("injected BaseException")
 
 
 def make_config(root: Path, **overrides) -> SoakConfig:
@@ -385,6 +472,38 @@ class AgentSoakHelperTests(unittest.TestCase):
             validate_config(SoakConfig(inter_tier_cooldown_seconds=-0.1))
         with self.assertRaisesRegex(ValueError, "temperature"):
             validate_config(SoakConfig(max_gpu_temperature_c=0))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            validate_config(SoakConfig(inter_tier_cooldown_seconds=float("inf")))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            validate_config(SoakConfig(max_gpu_temperature_c=float("nan")))
+        with self.assertRaisesRegex(ValueError, "requires positive stability"):
+            validate_config(SoakConfig(cooldown_resume_max_gpu_temperature_c=65.0))
+        with self.assertRaisesRegex(ValueError, "requires a resume temperature"):
+            validate_config(SoakConfig(cooldown_resume_stability_seconds=30.0))
+        with self.assertRaisesRegex(ValueError, "below the thermal cutoff"):
+            validate_config(
+                SoakConfig(
+                    cooldown_resume_max_gpu_temperature_c=82.0,
+                    cooldown_resume_stability_seconds=30.0,
+                    max_gpu_temperature_c=82.0,
+                )
+            )
+
+    def test_resume_tracker_resets_on_missing_or_hot_samples(self) -> None:
+        tracker = _CooldownResumeTracker(65.0, 30.0)
+        tracker.start()
+        tracker.observe({"timestamp_seconds": 0.0, "gpu_temperature_c": 64.0})
+        tracker.observe({"timestamp_seconds": 20.0, "gpu_temperature_c": None})
+        tracker.observe({"timestamp_seconds": 30.0, "gpu_temperature_c": 64.0})
+        tracker.observe({"timestamp_seconds": 59.0, "gpu_temperature_c": 65.0})
+        self.assertFalse(tracker.ready.is_set())
+        tracker.observe({"timestamp_seconds": 60.0, "gpu_temperature_c": 64.0})
+        self.assertTrue(tracker.ready.is_set())
+        snapshot = tracker.snapshot()
+        self.assertEqual(snapshot["sample_count"], 5)
+        self.assertEqual(snapshot["numeric_temperature_sample_count"], 4)
+        self.assertEqual(snapshot["stable_since_seconds"], 30.0)
+        self.assertEqual(snapshot["observed_stable_seconds"], 30.0)
 
     def test_parser_maps_smoke_soak_memory_and_engine_controls(self) -> None:
         args = build_parser().parse_args(
@@ -407,8 +526,12 @@ class AgentSoakHelperTests(unittest.TestCase):
                 "3072",
                 "--inter-tier-cooldown-seconds",
                 "120",
+                "--cooldown-resume-max-gpu-temperature-c",
+                "65",
+                "--cooldown-resume-stability-seconds",
+                "30",
                 "--max-gpu-temperature-c",
-                "85",
+                "82",
             ]
         )
         config = config_from_args(args)
@@ -421,7 +544,9 @@ class AgentSoakHelperTests(unittest.TestCase):
         self.assertFalse(config.require_telemetry)
         self.assertEqual(config.min_host_available_bytes, 3072 * MIB)
         self.assertEqual(config.inter_tier_cooldown_seconds, 120)
-        self.assertEqual(config.max_gpu_temperature_c, 85)
+        self.assertEqual(config.cooldown_resume_max_gpu_temperature_c, 65)
+        self.assertEqual(config.cooldown_resume_stability_seconds, 30)
+        self.assertEqual(config.max_gpu_temperature_c, 82)
 
     def test_system_telemetry_is_na_safe_and_includes_system_capacity(self) -> None:
         fake_process = SimpleNamespace(
@@ -750,6 +875,173 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(runtime.closed)
 
+    async def test_base_exception_cancels_and_gathers_peer_workers(self) -> None:
+        runtime = BaseExceptionSiblingRuntime()
+        checkpoints: list[dict[int, str]] = []
+        with self.assertRaises(InjectedWorkerAbort):
+            await _run_tier(
+                runtime,
+                agents=2,
+                config=SoakConfig(
+                    mode="smoke",
+                    agent_counts=(2,),
+                    requests_per_agent=1,
+                    arrival_stagger_seconds=0.0,
+                    request_timeout_seconds=1.0,
+                    max_num_seqs=2,
+                ),
+                profiles=(WorkloadProfile("profile", "prompt", 256),),
+                prompts=((11, 12),),
+                golden_hashes={"profile": "unused"},
+                sampling=VLLMSampling(temperature=0.0, seed=0, ignore_eos=True),
+                clock=time.perf_counter,
+                sleeper=asyncio.sleep,
+                checkpoint=lambda rows, elapsed, reasons: checkpoints.append(
+                    dict(reasons)
+                ),
+                stop_reason=lambda: None,
+            )
+
+        self.assertTrue(runtime.peer_cancelled)
+        self.assertEqual(runtime.pending, 0)
+        self.assertTrue(checkpoints)
+        self.assertEqual(
+            set(checkpoints[-1].values()),
+            {"aborted_after_InjectedWorkerAbort", "interrupted"},
+        )
+
+    async def test_cli_sigterm_handler_cancels_runner_and_is_removed(self) -> None:
+        class FakeSignalLoop:
+            def __init__(self) -> None:
+                self.handlers = {}
+                self.removed = []
+
+            def add_signal_handler(self, signum, callback, *args) -> None:
+                self.handlers[signum] = (callback, args)
+
+            def remove_signal_handler(self, signum) -> bool:
+                self.removed.append(signum)
+                return True
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def runner(config):
+            del config
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError as exc:
+                return {"status": "interrupted", "message": str(exc)}
+            raise AssertionError("signal test unexpectedly resumed")
+
+        fake_loop = FakeSignalLoop()
+        with patch(
+            "kernelcubed.agent_soak_benchmark.asyncio.get_running_loop",
+            return_value=fake_loop,
+        ):
+            task = asyncio.create_task(_run_cli_async(SoakConfig(), runner=runner))
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+            callback, args = fake_loop.handlers[signal.SIGTERM]
+            callback(*args)
+            result = await asyncio.wait_for(task, timeout=1.0)
+
+        self.assertEqual(result, {"status": "interrupted", "message": "SIGTERM"})
+        self.assertEqual(fake_loop.removed, [signal.SIGTERM])
+
+    async def test_configured_thermal_cutoff_requires_numeric_temperature(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = await run_soak_async(
+                make_config(
+                    root,
+                    agent_counts=(1,),
+                    max_gpu_temperature_c=82.0,
+                ),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _: FakeSoakRuntime(),
+                telemetry_provider=MissingTemperatureTelemetry(),
+                sleeper=RecordingSleeper(),
+            )
+
+            self.assertFalse(result["acceptance_passed"])
+            self.assertFalse(result["gates"]["gpu_temperature_available"])
+            self.assertTrue(result["gates"]["thermal_limit_not_reached"])
+            self.assertIsNone(result["thermal_limit"]["observed_max_gpu_temperature_c"])
+
+    async def test_cooldown_waits_for_observed_stable_resume_window(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = await run_soak_async(
+                make_config(
+                    root,
+                    agent_counts=(1,),
+                    inter_tier_cooldown_seconds=0.002,
+                    cooldown_resume_max_gpu_temperature_c=65.0,
+                    cooldown_resume_stability_seconds=30.0,
+                    max_gpu_temperature_c=82.0,
+                    telemetry_interval_seconds=0.001,
+                ),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _: FakeSoakRuntime(),
+                telemetry_provider=FakeTelemetry(),
+                clock=StepClock(step=10.0),
+                sleeper=RecordingSleeper(),
+            )
+
+            self.assertTrue(result["acceptance_passed"])
+            self.assertTrue(result["gates"]["gpu_temperature_available"])
+            self.assertTrue(result["gates"]["cooldown_resume_satisfied"])
+            cooldown = result["cooldowns"][0]
+            self.assertEqual(cooldown["status"], "completed")
+            self.assertTrue(cooldown["resume_condition"]["satisfied"])
+            self.assertGreaterEqual(
+                cooldown["resume_condition"]["observed_stable_seconds"],
+                30.0,
+            )
+            self.assertGreaterEqual(
+                cooldown["resume_condition"]["numeric_temperature_sample_count"],
+                2,
+            )
+
+    async def test_cancellation_during_cooldown_finalizes_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sleeper = BlockingCooldownSleeper(0.5)
+            runtime = FakeSoakRuntime()
+            task = asyncio.create_task(
+                run_soak_async(
+                    make_config(
+                        root,
+                        agent_counts=(1,),
+                        inter_tier_cooldown_seconds=0.5,
+                    ),
+                    tokenizer=FakeTokenizer(),
+                    runtime_factory=lambda _: runtime,
+                    telemetry_provider=FakeTelemetry(),
+                    clock=StaticClock(),
+                    sleeper=sleeper,
+                )
+            )
+            await asyncio.wait_for(sleeper.cooldown_started.wait(), timeout=1.0)
+            task.cancel()
+            result = await asyncio.wait_for(task, timeout=1.0)
+
+            self.assertEqual(result["status"], "interrupted")
+            self.assertTrue(result["shutdown_complete"])
+            self.assertTrue(runtime.closed)
+            cooldown = result["cooldowns"][0]
+            self.assertEqual(cooldown["status"], "interrupted")
+            self.assertEqual(cooldown["elapsed_seconds"], 0.0)
+            self.assertEqual(result["in_progress"]["status"], "interrupted")
+            self.assertEqual(
+                result["in_progress"]["terminal_reason"],
+                "interrupted",
+            )
+            artifact = json.loads((root / "soak.json").read_text(encoding="utf-8"))
+            self.assertEqual(artifact["cooldowns"][0]["status"], "interrupted")
+            self.assertEqual(artifact["in_progress"]["status"], "interrupted")
+
     async def test_configured_cooldown_runs_before_every_measured_tier(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -797,6 +1089,7 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             telemetry = TierThermalTelemetry(
                 runtime,
                 trigger_temperature_c=75.0,
+                post_trigger_temperature_c=79.0,
             )
             result = await run_soak_async(
                 make_config(
@@ -834,9 +1127,10 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 result["thermal_limit"]["observed_max_gpu_temperature_c"],
-                75.0,
+                79.0,
             )
-            self.assertEqual(result["memory"]["peak_gpu_temperature_c"], 75.0)
+            self.assertEqual(result["memory"]["peak_gpu_temperature_c"], 79.0)
+            self.assertGreaterEqual(telemetry.tier_samples, 3)
             self.assertEqual(result["telemetry"]["sample_count"], 2)
             self.assertGreater(result["telemetry"]["dropped_sample_count"], 0)
             self.assertEqual(result["queue_at_shutdown"]["adapter_queue_depth"], 0)
@@ -850,7 +1144,7 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 artifact["telemetry"]["observed_max_gpu_temperature_c"],
-                75.0,
+                79.0,
             )
 
     async def test_task_cancellation_checkpoints_partial_tier_and_drains_queue(

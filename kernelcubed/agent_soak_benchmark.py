@@ -1,7 +1,7 @@
 """Sustained closed-loop serving benchmark for finance-agent workloads.
 
 This benchmark is deliberately separate from the finance capability evaluator.
-It forces greedy generation through EOS to exact 256--512-token budgets, so its
+It forces greedy generation past EOS to exact 256--512-token budgets, so its
 answers are not meaningful quality samples.  It measures whether one vLLM
 engine can serve 1/2/4/8 logical agent streams predictably within laptop memory
 limits.  Eight logical agents are not eight model replicas; by default they
@@ -18,8 +18,10 @@ import argparse
 import asyncio
 import inspect
 import json
+import math
 import os
 import platform
+import signal
 import subprocess
 import sys
 import tempfile
@@ -92,6 +94,8 @@ class SoakConfig:
     checkpoint_interval_seconds: float = 30.0
     telemetry_interval_seconds: float = 1.0
     inter_tier_cooldown_seconds: float = 0.0
+    cooldown_resume_max_gpu_temperature_c: float | None = None
+    cooldown_resume_stability_seconds: float = 0.0
     max_gpu_temperature_c: float | None = None
     max_request_records_per_tier: int = 10_000
     max_telemetry_samples: int = 2_048
@@ -379,10 +383,44 @@ def validate_config(config: SoakConfig) -> None:
             raise ValueError(f"{name} must be positive")
     if config.arrival_stagger_seconds < 0 or config.think_time_seconds < 0:
         raise ValueError("arrival stagger and think time cannot be negative")
-    if config.inter_tier_cooldown_seconds < 0:
-        raise ValueError("inter_tier_cooldown_seconds cannot be negative")
-    if config.max_gpu_temperature_c is not None and config.max_gpu_temperature_c <= 0:
-        raise ValueError("max_gpu_temperature_c must be positive when configured")
+    if (
+        not math.isfinite(config.inter_tier_cooldown_seconds)
+        or config.inter_tier_cooldown_seconds < 0
+    ):
+        raise ValueError("inter_tier_cooldown_seconds must be finite and nonnegative")
+    if (
+        not math.isfinite(config.cooldown_resume_stability_seconds)
+        or config.cooldown_resume_stability_seconds < 0
+    ):
+        raise ValueError(
+            "cooldown_resume_stability_seconds must be finite and nonnegative"
+        )
+    resume_temperature = config.cooldown_resume_max_gpu_temperature_c
+    if resume_temperature is None:
+        if config.cooldown_resume_stability_seconds != 0:
+            raise ValueError("cooldown resume stability requires a resume temperature")
+    else:
+        if not math.isfinite(resume_temperature) or resume_temperature <= 0:
+            raise ValueError(
+                "cooldown_resume_max_gpu_temperature_c must be finite and positive"
+            )
+        if config.cooldown_resume_stability_seconds <= 0:
+            raise ValueError(
+                "cooldown resume temperature requires positive stability seconds"
+            )
+    if config.max_gpu_temperature_c is not None and (
+        not math.isfinite(config.max_gpu_temperature_c)
+        or config.max_gpu_temperature_c <= 0
+    ):
+        raise ValueError(
+            "max_gpu_temperature_c must be finite and positive when configured"
+        )
+    if (
+        resume_temperature is not None
+        and config.max_gpu_temperature_c is not None
+        and resume_temperature >= config.max_gpu_temperature_c
+    ):
+        raise ValueError("cooldown resume temperature must be below the thermal cutoff")
     if config.max_num_batched_tokens < config.max_num_seqs:
         raise ValueError("max_num_batched_tokens must be at least max_num_seqs")
     if not 0 < config.gpu_memory_utilization <= 1:
@@ -588,6 +626,100 @@ def _queue_is_drained(state: Mapping[str, Any]) -> bool:
         if value is not None
     ]
     return bool(known) and all(value == 0 for value in known)
+
+
+class _CooldownResumeTracker:
+    """Track an observed continuous cool-temperature window for tier admission."""
+
+    def __init__(
+        self,
+        max_gpu_temperature_c: float | None,
+        stability_seconds: float,
+    ) -> None:
+        self.max_gpu_temperature_c = max_gpu_temperature_c
+        self.stability_seconds = stability_seconds
+        self.ready = asyncio.Event()
+        self.active = False
+        self.sample_count = 0
+        self.numeric_temperature_sample_count = 0
+        self.stable_since_seconds: float | None = None
+        self.observed_stable_seconds = 0.0
+        self.last_sample_timestamp_seconds: float | None = None
+        self.last_temperature_c: float | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_gpu_temperature_c is not None
+
+    def start(self) -> None:
+        self.active = self.enabled
+        self.ready.clear()
+        self.sample_count = 0
+        self.numeric_temperature_sample_count = 0
+        self.stable_since_seconds = None
+        self.observed_stable_seconds = 0.0
+        self.last_sample_timestamp_seconds = None
+        self.last_temperature_c = None
+
+    def stop(self) -> None:
+        self.active = False
+
+    def observe(self, sample: Mapping[str, Any]) -> None:
+        if not self.active:
+            return
+        self.sample_count += 1
+        try:
+            timestamp = float(sample.get("timestamp_seconds"))
+        except (TypeError, ValueError):
+            timestamp = math.nan
+        try:
+            temperature = float(sample.get("gpu_temperature_c"))
+        except (TypeError, ValueError):
+            temperature = math.nan
+
+        self.last_sample_timestamp_seconds = (
+            timestamp if math.isfinite(timestamp) else None
+        )
+        self.last_temperature_c = temperature if math.isfinite(temperature) else None
+        if not math.isfinite(timestamp) or not math.isfinite(temperature):
+            self._reset_stability()
+            return
+
+        self.numeric_temperature_sample_count += 1
+        if (
+            self.max_gpu_temperature_c is None
+            or temperature > self.max_gpu_temperature_c
+        ):
+            self._reset_stability()
+            return
+        if self.stable_since_seconds is None or timestamp < self.stable_since_seconds:
+            self.stable_since_seconds = timestamp
+        self.observed_stable_seconds = max(
+            0.0,
+            timestamp - self.stable_since_seconds,
+        )
+        if self.observed_stable_seconds >= self.stability_seconds:
+            self.ready.set()
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "configured_max_gpu_temperature_c": self.max_gpu_temperature_c,
+            "configured_stability_seconds": self.stability_seconds,
+            "required": self.enabled,
+            "tracking_active": self.active,
+            "satisfied": self.ready.is_set(),
+            "sample_count": self.sample_count,
+            "numeric_temperature_sample_count": self.numeric_temperature_sample_count,
+            "stable_since_seconds": self.stable_since_seconds,
+            "observed_stable_seconds": self.observed_stable_seconds,
+            "last_sample_timestamp_seconds": self.last_sample_timestamp_seconds,
+            "last_temperature_c": self.last_temperature_c,
+        }
+
+    def _reset_stability(self) -> None:
+        self.stable_since_seconds = None
+        self.observed_stable_seconds = 0.0
+        self.ready.clear()
 
 
 def _observation(
@@ -917,12 +1049,17 @@ async def _run_tier(
     ]
     try:
         await asyncio.gather(*workers)
-    except (asyncio.CancelledError, KeyboardInterrupt):
+    except BaseException as exc:
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+        reason = (
+            "interrupted"
+            if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt))
+            else f"aborted_after_{type(exc).__name__}"
+        )
         for index in range(agents):
-            end_reasons.setdefault(index, "interrupted")
+            end_reasons.setdefault(index, reason)
         checkpoint(tuple(observations), clock() - group_started, end_reasons)
         raise
     finished = clock()
@@ -947,21 +1084,35 @@ async def _cooldown_or_thermal_stop(
     *,
     sleeper: Sleeper,
     thermal_stop: asyncio.Event,
+    resume_ready: asyncio.Event | None = None,
 ) -> bool:
-    """Wait for a cooldown, returning false when a thermal trip ends it early."""
+    """Wait for the minimum cooldown and optional observed-safe resume window."""
     sleep_task = asyncio.ensure_future(sleeper(seconds))
     thermal_task = asyncio.create_task(thermal_stop.wait())
+    resume_task: asyncio.Task[bool] | None = None
+    tasks: list[asyncio.Future[Any]] = [sleep_task, thermal_task]
     try:
-        await asyncio.wait(
+        completed, _ = await asyncio.wait(
             (sleep_task, thermal_task),
             return_when=asyncio.FIRST_COMPLETED,
         )
-        return not thermal_stop.is_set()
+        if thermal_task in completed or thermal_stop.is_set():
+            return False
+        if resume_ready is None or resume_ready.is_set():
+            return True
+
+        resume_task = asyncio.create_task(resume_ready.wait())
+        tasks.append(resume_task)
+        completed, _ = await asyncio.wait(
+            (resume_task, thermal_task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        return resume_task in completed and not thermal_stop.is_set()
     finally:
-        for task in (sleep_task, thermal_task):
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(sleep_task, thermal_task, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _warm_max_shape(
@@ -1315,6 +1466,10 @@ async def run_soak_async(
     baseline: dict[str, Any] | None = None
     final_sample: dict[str, Any] | None = None
     thermal_stop = asyncio.Event()
+    cooldown_resume = _CooldownResumeTracker(
+        config.cooldown_resume_max_gpu_temperature_c,
+        config.cooldown_resume_stability_seconds,
+    )
     observed_max_temperature_c: float | None = None
     thermal_trigger_sample: dict[str, Any] | None = None
     terminal_status: str | None = None
@@ -1328,6 +1483,7 @@ async def run_soak_async(
 
     def checkpoint() -> None:
         nonlocal output_claimed
+        result["cooldown_resume"] = cooldown_resume.snapshot()
         result["telemetry"] = {
             "sample_count": len(telemetry_samples),
             "dropped_sample_count": dropped_samples,
@@ -1399,9 +1555,13 @@ async def run_soak_async(
         else:
             dropped_samples += 1
 
+        cooldown_resume.observe(sample)
         temperature = sample.get("gpu_temperature_c")
-        if temperature is not None:
-            measured = float(temperature)
+        try:
+            measured = None if temperature is None else float(temperature)
+        except (TypeError, ValueError):
+            measured = None
+        if measured is not None and math.isfinite(measured):
             observed_max_temperature_c = (
                 measured
                 if observed_max_temperature_c is None
@@ -1433,10 +1593,9 @@ async def run_soak_async(
         return sample
 
     async def telemetry_loop() -> None:
-        while not thermal_stop.is_set():
+        while True:
             await take_sample(phase["name"])
-            if not thermal_stop.is_set():
-                await sleeper(config.telemetry_interval_seconds)
+            await sleeper(config.telemetry_interval_seconds)
 
     def admission_stop_reason() -> str | None:
         return "thermal_limit" if thermal_stop.is_set() else None
@@ -1494,11 +1653,12 @@ async def run_soak_async(
         for tier_index, agents in enumerate(config.agent_counts):
             if thermal_stop.is_set():
                 break
-            if config.inter_tier_cooldown_seconds:
+            if config.inter_tier_cooldown_seconds or cooldown_resume.enabled:
                 cooldown_phase = f"cooldown_before_tier_{agents}_agents"
                 phase["name"] = cooldown_phase
                 result["phase"] = cooldown_phase
                 cooldown_started = clock()
+                cooldown_resume.start()
                 cooldown = {
                     "phase": cooldown_phase,
                     "after_phase": (
@@ -1508,7 +1668,9 @@ async def run_soak_async(
                     ),
                     "before_agents": agents,
                     "configured_seconds": config.inter_tier_cooldown_seconds,
+                    "minimum_seconds": config.inter_tier_cooldown_seconds,
                     "started_at_seconds": cooldown_started,
+                    "resume_condition": cooldown_resume.snapshot(),
                     "status": "running",
                 }
                 result["cooldowns"].append(cooldown)
@@ -1517,14 +1679,44 @@ async def run_soak_async(
                     **cooldown,
                 }
                 checkpoint()
-                cooldown_completed = await _cooldown_or_thermal_stop(
-                    config.inter_tier_cooldown_seconds,
-                    sleeper=sleeper,
-                    thermal_stop=thermal_stop,
-                )
+                try:
+                    cooldown_completed = await _cooldown_or_thermal_stop(
+                        config.inter_tier_cooldown_seconds,
+                        sleeper=sleeper,
+                        thermal_stop=thermal_stop,
+                        resume_ready=(
+                            cooldown_resume.ready if cooldown_resume.enabled else None
+                        ),
+                    )
+                except BaseException as exc:
+                    cooldown_status = (
+                        "interrupted"
+                        if isinstance(
+                            exc,
+                            (asyncio.CancelledError, KeyboardInterrupt),
+                        )
+                        else f"failed_{type(exc).__name__}"
+                    )
+                    cooldown_resume.stop()
+                    cooldown.update(
+                        {
+                            "elapsed_seconds": max(
+                                0.0,
+                                clock() - cooldown_started,
+                            ),
+                            "resume_condition": cooldown_resume.snapshot(),
+                            "status": cooldown_status,
+                        }
+                    )
+                    result["in_progress"].update(cooldown)
+                    result["in_progress"]["terminal_reason"] = cooldown_status
+                    checkpoint()
+                    raise
+                cooldown_resume.stop()
                 cooldown.update(
                     {
                         "elapsed_seconds": max(0.0, clock() - cooldown_started),
+                        "resume_condition": cooldown_resume.snapshot(),
                         "status": (
                             "completed" if cooldown_completed else "thermal_limit"
                         ),
@@ -1649,8 +1841,19 @@ async def run_soak_async(
             for name, passed in result["memory"]["gates"].items()
         },
     }
+    if (
+        config.max_gpu_temperature_c is not None
+        or config.cooldown_resume_max_gpu_temperature_c is not None
+    ):
+        result["gates"]["gpu_temperature_available"] = (
+            observed_max_temperature_c is not None
+        )
     if config.max_gpu_temperature_c is not None:
         result["gates"]["thermal_limit_not_reached"] = not thermal_stop.is_set()
+    if config.cooldown_resume_max_gpu_temperature_c is not None:
+        result["gates"]["cooldown_resume_satisfied"] = len(result["cooldowns"]) == len(
+            config.agent_counts
+        ) and all(row["resume_condition"]["satisfied"] for row in result["cooldowns"])
     result["acceptance_passed"] = terminal_status is None and all(
         result["gates"].values()
     )
@@ -1699,6 +1902,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="cooldown before every measured tier, including tier one",
     )
+    parser.add_argument(
+        "--cooldown-resume-max-gpu-temperature-c",
+        type=float,
+        help="after the minimum cooldown, require samples at or below this value",
+    )
+    parser.add_argument(
+        "--cooldown-resume-stability-seconds",
+        type=float,
+        default=0.0,
+        help="continuous observed-safe window required before the next tier",
+    )
     parser.add_argument("--max-gpu-temperature-c", type=float)
     parser.add_argument("--max-request-records-per-tier", type=int, default=10_000)
     parser.add_argument("--max-telemetry-samples", type=int, default=2_048)
@@ -1732,6 +1946,10 @@ def config_from_args(args: argparse.Namespace) -> SoakConfig:
         checkpoint_interval_seconds=args.checkpoint_interval_seconds,
         telemetry_interval_seconds=args.telemetry_interval_seconds,
         inter_tier_cooldown_seconds=args.inter_tier_cooldown_seconds,
+        cooldown_resume_max_gpu_temperature_c=(
+            args.cooldown_resume_max_gpu_temperature_c
+        ),
+        cooldown_resume_stability_seconds=args.cooldown_resume_stability_seconds,
         max_gpu_temperature_c=args.max_gpu_temperature_c,
         max_request_records_per_tier=args.max_request_records_per_tier,
         max_telemetry_samples=args.max_telemetry_samples,
@@ -1744,9 +1962,34 @@ def config_from_args(args: argparse.Namespace) -> SoakConfig:
     )
 
 
+async def _run_cli_async(
+    config: SoakConfig,
+    *,
+    runner: Callable[[SoakConfig], Awaitable[dict[str, Any]]] = run_soak_async,
+) -> dict[str, Any]:
+    """Run the benchmark with SIGTERM translated into graceful cancellation."""
+    loop = asyncio.get_running_loop()
+    benchmark = asyncio.create_task(runner(config), name="soak-benchmark")
+    installed_sigterm_handler = False
+    try:
+        try:
+            loop.add_signal_handler(
+                signal.SIGTERM,
+                benchmark.cancel,
+                "SIGTERM",
+            )
+            installed_sigterm_handler = True
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+        return await benchmark
+    finally:
+        if installed_sigterm_handler:
+            loop.remove_signal_handler(signal.SIGTERM)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     config = config_from_args(build_parser().parse_args(argv))
-    result = asyncio.run(run_soak_async(config))
+    result = asyncio.run(_run_cli_async(config))
     print(
         json.dumps(
             {
