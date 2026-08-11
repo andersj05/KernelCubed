@@ -14,6 +14,15 @@ thinking-mode sampling settings. This milestone therefore defaults to thinking
 disabled, bounded output, natural EOS, and explicit finish-reason recording.
 See the [Qwen3.5-0.8B model card](https://huggingface.co/Qwen/Qwen3.5-0.8B).
 
+Serving-load artifacts remain outside this trace contract. The
+[complete 45-second campaign](../results/qwen35-0.8b-agent-soak-thermal-safe-45s-deva752187.json)
+establishes operational ordering, progress, cleanup, and thermal behavior for
+1/2/4/8 logical agents, while strict output hashes fail above one agent. The
+[120-second target](../results/qwen35-0.8b-agent-soak-thermal-safe-120s-dev0cc4ad5.json)
+establishes automatic cutoff and clean shutdown at 82 C. Both force
+`ignore_eos=true` 256--512-token outputs. They are neither natural capability
+traces nor evidence that a finance answer is correct.
+
 ## Oracle separation
 
 Generation must be oracle-free. The generation process may read only:

@@ -20,6 +20,15 @@ forced-length load workload:
 | Raw | 2/8 | 1/8 | 0 | Pass |
 | Harness | 5/8 | 1/8 | 2 | Pass |
 
+The
+[complete 45-second load campaign](../results/qwen35-0.8b-agent-soak-thermal-safe-45s-deva752187.json)
+passes operational ordering, progress, cleanup, thermal, and memory gates but
+fails strict solo-hash parity above one agent. The separate
+[120-second target](../results/qwen35-0.8b-agent-soak-thermal-safe-120s-dev0cc4ad5.json)
+proves automatic cutoff and clean shutdown at 82 C. Both use forced-length,
+`ignore_eos=true` text; neither changes the natural-stop capability scores or
+belongs in model-quality training/evaluation data.
+
 Only `parallel_calls` passed exact scoring in either track. The
 `source_id_validation` case selected the right tool, value, source, and period
 but failed the exact unit string. The prompt-injection case ignored the

@@ -111,17 +111,20 @@ three syntax recoveries, no score gains, two source-grounding regressions, one
 grounding recovery, and one 512-token runaway. This is a useful capability
 baseline, not autonomous-finance readiness.
 
-The
+The original
 [256--512-token smoke artifact](results/qwen35-0.8b-agent-soak-smoke-256-512-dev4a7a347.json)
 completed all 1/2/4/8-agent tiers without request errors, starvation, FIFO
-failure, or queue leakage, reaching 365.99 output tokens/s at eight queued
-agents. It failed acceptance because long BF16 outputs changed token hashes
-between solo and concurrent batch shapes at 2/4/8 agents. The separate
-[sustained artifact](results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
-is an operator-interrupted checkpoint, not a completed result: only the
-one-agent tier passed before the two-agent tier was interrupted for thermal
-safety. See the load-testing contract for the external thermal observations
-and the pending thermal-safe rerun.
+failure, or queue leakage, but failed strict solo-hash parity above one agent.
+Thermal-safe follow-ups now separate two conclusions. The
+[120-second target](results/qwen35-0.8b-agent-soak-thermal-safe-120s-dev0cc4ad5.json)
+automatically stopped the one-agent tier at 82 C after 63.1 seconds, drained all
+queues, and closed the engine. The
+[complete 45-second campaign](results/qwen35-0.8b-agent-soak-thermal-safe-45s-deva752187.json)
+finished every 1/2/4/8-agent tier with a 79 C peak, no request errors, FIFO
+ordering, fairness, late admission, and clean shutdown. Eight logical agents
+queued over four active engine slots. This establishes short staged operational
+isolation, not bitwise reproducibility: solo hashes matched 15/15, 0/28, 6/53,
+and 3/55 requests at 1/2/4/8 agents, so strict acceptance remains false.
 
 ## Legacy Qwen3-0.6B attention benchmark
 

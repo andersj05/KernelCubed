@@ -10,10 +10,12 @@ and cancellation/recovery gates for the earlier 32-token control workload.
 This is not yet a production-hardening result. Real natural-stop finance traces
 now establish a failed 1/8 capability baseline, and forced 256--512-token GPU
 traffic establishes scheduling and memory behavior but exposes batch-shape hash
-divergence. The sustained 1/2/4/8-agent acceptance run remains incomplete after
-a thermal-safety interruption. Qwen3.5-0.8B is the fixed hardware target, so
-capability, load mechanics, reproducibility, and thermal safety remain separate
-gates.
+divergence. A thermal-safe 45-second campaign now establishes operational
+isolation across 1/2/4/8 logical agents, while a 120-second target proves
+automatic cutoff and cleanup at 82 C. Strict bitwise acceptance and
+longer-duration capacity remain unestablished. Qwen3.5-0.8B is the fixed
+hardware target, so capability, load mechanics, operational isolation,
+reproducibility, and thermal safety remain separate gates.
 
 The original Qwen3-0.6B CUDA work remains in the repository as a separate,
 architecture-specific prototype. Its head-128/GQA2 kernel does not apply to
@@ -471,13 +473,22 @@ acceptance. This does not contradict the earlier 32-token parity result: it is
 a different, much longer BF16 workload and batch shape.
 
 The
-[partial sustained checkpoint](../results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
-contains a passing five-minute one-agent tier but was interrupted during the
-two-agent tier for thermal safety. Live external telemetry reached 86 C with
-software thermal slowdown; those observations are not embedded in the partial
-JSON, which has no terminal status or finalized memory summary. It is not an
-accepted sustained result. The pending rerun will use staged 120-second tiers,
-cooldown between tiers, and a configurable thermal cutoff.
+[120-second target](../results/qwen35-0.8b-agent-soak-thermal-safe-120s-dev0cc4ad5.json)
+enforced a 120-second cooldown, at-most-65 C for 30 seconds before admission,
+and an 82 C cutoff. It automatically stopped the one-agent tier after 63.08
+seconds / 21 requests, drained the queue, checkpointed `status=thermal_limit`,
+and closed the engine. This validates the safety path, not the target duration.
+
+The
+[complete 45-second campaign](../results/qwen35-0.8b-agent-soak-thermal-safe-45s-deva752187.json)
+finished all 1/2/4/8-agent tiers with a 79 C peak and passing completion,
+length, error, FIFO, fairness, late-admission, cleanup, cooldown, thermal, and
+memory gates. Throughput measured 119.58 / 218.28 / 399.98 / 401.41 output
+tokens/s. Eight logical agents queued over four active slots. This establishes
+operational isolation for the staged window, not bitwise equivalence: solo
+hashes matched 15/15, 0/28, 6/53, and 3/55 requests, so strict acceptance
+remains false. See the [load-testing contract](agent-load-testing.md) for exact
+metrics and interpretation.
 
 ## Correctness and serving boundaries
 
@@ -499,11 +510,15 @@ Implemented gates:
 - adapter and engine queue telemetry plus whole-GPU engine-ready memory
 - strict offline trace parsing, tool schema execution, source-ID validation,
   forbidden-call gates, and reproducibility hashes
+- automatic 82 C thermal cutoff, atomic terminal checkpoint, queue drain, and
+  clean engine close
+- complete 45-second 1/2/4/8 logical-agent operational campaign with four
+  active slots and inter-tier cooldown
 
 Not yet established:
 
-- accepted 256--512-token cross-batch parity or thermal-safe sustained
-  1/2/4/8-agent churn
+- accepted 256--512-token cross-batch parity or longer-duration thermal-safe
+  1/2/4/8-agent capacity
 - safe 8/16/32K multi-session capacity, native 262K context, or OOM recovery
 - vLLM hybrid prefix caching, Mamba cache align/all modes, MTP, or quantization
 - an accepted SGLang control
@@ -522,9 +537,10 @@ Not yet established:
 3. Reproduce the long-output hash divergence under controlled eager/compiled
    and batch shapes. vLLM 0.26's documented batch-invariant mode rejects this
    checkpoint's GDN backend, so do not claim it as a current workaround.
-4. Complete the thermal-safe staged 1/2/4/8-agent rerun with cooldown and cutoff,
-   then attempt longer soak tiers. Keep the strict parity gate and preserve every
-   partial artifact.
+4. Extend the completed 45-second campaign only under the committed 82 C
+   cutoff, 120-second cooldown, and at-most-65 C for 30-second resume policy.
+   The 120-second one-agent target reached cutoff after 63.08 seconds, so improve
+   cooling or reduce load before claiming longer capacity.
 5. Measure 8/16/32K admission boundaries, exceptions, engine restart, and OOM
    recovery with explicit resident-cache, transient-prefill, and allocator
    safety budgets.

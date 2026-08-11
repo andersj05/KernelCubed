@@ -26,15 +26,21 @@ finance agent:
   improves protocol completion from 2/8 to 5/8 without improving the score and
   can weaken source grounding.
 - The
-  [forced 256--512-token smoke](../results/qwen35-0.8b-agent-soak-smoke-256-512-dev4a7a347.json)
-  completes and cleans up 1/2/4/8 logical-agent traffic, but strict solo-hash
-  parity fails above one agent. Its text is load only, never finance evidence.
+  [complete 45-second campaign](../results/qwen35-0.8b-agent-soak-thermal-safe-45s-deva752187.json)
+  establishes operational isolation for 1/2/4/8 logical agents: exact lengths,
+  FIFO order, progress, fairness, late admission, drained queues, clean close,
+  passing memory gates, and a 79 C peak.
 - The
-  [sustained checkpoint](../results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
-  is incomplete after a thermal-safety interruption and has no terminal
-  acceptance state. A staged, cooled, temperature-bounded rerun is pending.
+  [120-second target](../results/qwen35-0.8b-agent-soak-thermal-safe-120s-dev0cc4ad5.json)
+  automatically stopped at 82 C during the one-agent tier after 63.1 seconds,
+  drained all work, checkpointed, and closed the engine.
+- Operational isolation is not bitwise reproducibility. The complete campaign's
+  solo hashes match 15/15 requests at one agent, 0/28 at two, 6/53 at four, and
+  3/55 at eight. Strict acceptance therefore remains false.
 
-Keep these four claims separate in downstream status pages and release gates.
+Keep capability, short-control scaling, operational isolation, thermal
+protection, and bitwise reproducibility separate in downstream status pages and
+release gates. Forced-length text is load evidence only, never finance evidence.
 
 ## Deployment shape
 
@@ -57,9 +63,11 @@ four active engine slots. It must be described as queued overload, never as
 eight simultaneously resident models.
 
 Here, the accepted profile refers to the earlier 32-token control workload.
-The forced 256--512-token smoke uses the same eight-session/four-slot shape but
-is not accepted because concurrent outputs fail strict solo-hash parity. The
-capacity description remains valid; exact long-output replay does not.
+The complete 45-second campaign uses the same eight-session/four-slot shape.
+Eight logical agents queue over four active sequences and pass the operational
+gates, but the artifact is not strictly accepted because concurrent outputs
+fail solo-hash parity. The capacity description remains valid for this staged
+window; exact long-output replay and longer-duration capacity do not.
 
 Every turn submits its complete, already-tokenized prompt. A logical session
 adds admission, ordering, and telemetry only. It does not own a private vLLM
@@ -162,6 +170,13 @@ does not configure CPU KV-cache or weight offload, so host RAM must not be
 reported as extra VRAM. Add offload only behind a separate latency, throughput,
 and memory experiment.
 
+Artifact consumers must feature-detect `schema_version`. The two committed
+thermal-safe measurements use version 1. Version 2 keeps raw samples only under
+`telemetry.samples` and reports `operational_passed` separately from
+`bitwise_reproducibility_passed`; strict `acceptance_passed` is their
+conjunction. For version 1, derive or report those dimensions from explicit
+gates and request hashes rather than assuming absent fields.
+
 ## Recommended build order
 
 1. Put constrained decoding around a compact action envelope and final-answer
@@ -177,8 +192,9 @@ and memory experiment.
 5. Resolve or explicitly contain cross-batch token nondeterminism before any
    workflow depends on exact replay. Do not silently substitute semantic
    similarity for the existing strict gate.
-6. Complete the pending thermal-safe 1/2/4/8-agent validation before selecting
-   service limits or claiming sustained capacity.
+6. Treat the complete 45-second campaign as a provisional operational envelope.
+   Extend duration only with the committed 82 C cutoff, 120-second cooldown, and
+   at-most-65 C for 30-second resume policy before claiming sustained capacity.
 
 These changes are generic small-model scaffolding, not case-specific answers
 for the eight committed fixtures.

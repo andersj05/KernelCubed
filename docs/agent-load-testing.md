@@ -162,9 +162,10 @@ measurements apply only to the short smoke, not the sustained attempt.
 The failing parity gate is a real reproducibility finding. Greedy sampling,
 fixed seed, exact output length, and a `length` finish reason did not make long
 BF16 Qwen3.5 outputs invariant to solo versus concurrent batch shape. The
-partial two-agent sustained tier later produced 55 mismatches in 56 completed
-requests and multiple non-golden hashes for the same profile. This does not
-erase the completion, fairness, or throughput measurements, but those tokens
+complete thermal-safe campaign matched 15/15 solo hashes at one agent, 0/28 at
+two, 6/53 at four, and 3/55 at eight. Multiple non-golden hashes occurred for
+the same profile. This does not erase the completion, fairness, or throughput
+measurements, but those tokens
 are not parity-qualified goodput and cannot support an exact-replay claim.
 
 vLLM documents an opt-in
@@ -175,36 +176,72 @@ supported for GDN_ATTN.` The Qwen3.5 Gated DeltaNet backend does not advertise
 batch-invariance support. Revisit the official feature if upstream adds GDN
 support, then validate it locally before claiming Qwen3.5 compatibility.
 
-### Thermally interrupted sustained attempt
+### Automatic 82 C cutoff on the 120-second target
 
 The
-[partial sustained artifact](../results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
-is not a 20-minute result despite its filename. Its completed one-agent tier ran
-for 301.38 seconds, passed every tier gate, and produced 97 requests / 35,968
-tokens at 119.34 parity-qualified output tokens/s. The checkpoint was preserved
-during the two-agent tier after 56 more requests; 55 of those 56 failed solo
-hash parity. Four- and eight-agent sustained tiers never ran.
+[120-second artifact](../results/qwen35-0.8b-agent-soak-thermal-safe-120s-dev0cc4ad5.json)
+used a 120-second cooldown, required the GPU to remain at or below 65 C for
+30 seconds before admission, and enforced an 82 C cutoff. The pre-tier cooldown
+completed in 120.01 seconds. The one-agent tier then generated 21 requests /
+7,552 tokens at 119.73 output tokens/s with 21/21 solo-hash matches before the
+cutoff fired at 82 C after 63.08 seconds.
 
-The operator interrupted the run for thermal safety. External live
-`nvidia-smi` observations, which are not embedded in the JSON, reached 85 C
-at one-agent +158.5 seconds and 86 C with software thermal slowdown active near
-+287.6 seconds; the GPU was still 86 C during the two-agent tier. The partial
-artifact has `status=running`, `phase=tier_2_agents`, and no finalized memory
-summary, terminal stop reason, or acceptance gates. It therefore cannot
-independently prove the thermal cause and must never be presented as accepted.
+The artifact correctly records `status=thermal_limit`,
+`shutdown_complete=true`, an empty queue at shutdown, 194 telemetry samples
+without errors, and passing memory gates. GPU drift was zero and process-tree
+RSS drift was 917,504 bytes. The incomplete-duration gate and thermal gate fail,
+as intended. This proves automatic cutoff, drain, checkpoint, and engine close;
+it is not a completed one-agent tier or an accepted soak.
 
-Thermal cutoff and inter-tier cooldown controls are now implemented. The
-pending safe run should use staged 120-second tiers, 120-second cooldowns, and
-an 85 C cutoff that preserves a terminal checkpoint. Then reproduce the parity
-issue across controlled eager/compiled and batch-shape runs. Do not weaken the
-strict parity gate merely to turn the current result green. No thermal-safe
-rerun result has been recorded yet.
+### Complete 45-second staged campaign
+
+The
+[45-second artifact](../results/qwen35-0.8b-agent-soak-thermal-safe-45s-deva752187.json)
+used the same 82 C cutoff and four 120-second cooldowns, each requiring at most
+65 C for 30 stable seconds before the next tier. It completed all tiers:
+
+| Logical agents | Active slots | Requests | Output tokens | Output tok/s | Solo-hash matches | Request fairness |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4 | 15 | 5,440 | 119.58 | 15/15 | 1.0000 |
+| 2 | 4 | 28 | 10,176 | 218.28 | 0/28 | 1.0000 |
+| 4 | 4 | 53 | 19,712 | 399.98 | 6/53 | 0.9989 |
+| 8 | 4 | 55 | 20,480 | 401.41 | 3/55 | 0.9977 |
+
+Eight logical agents were queued over four active sequence slots; this is not
+eight resident model copies or eight active GPU sequences. Across all tiers,
+workers reached `duration_elapsed`, outputs had exact scheduled lengths and
+`finish_reason=length`, and the no-error, no-starvation, FIFO, drained-queue,
+fairness, late-admission, cooldown, thermal, and memory gates passed. Peak GPU
+temperature was 79 C, minimum GPU headroom was 2,559,574,016 bytes, GPU drift
+was 2,097,152 bytes, process-tree RSS drift was 2,883,584 bytes, and all 644
+telemetry samples were retained without errors.
+
+This establishes operational isolation for the staged 45-second workload:
+logical sessions completed in order, made progress fairly, and left no live
+requests or queue state. It does not establish bitwise reproducibility. The
+strict solo-hash gate fails at 2/4/8 agents, so `status=failed`,
+`all_tiers=false`, and `acceptance_passed=false` remain correct. Longer capacity
+remains unestablished. The earlier
+[manually interrupted checkpoint](../results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
+is preserved as historical evidence but is superseded for thermal-control
+validation by these automatic runs.
+
+### Artifact schema compatibility
+
+Both measured thermal-safe artifacts above are `schema_version=1`. Consumers
+must feature-detect the schema rather than assume newer fields. Version 2
+artifacts store raw telemetry samples only at `telemetry.samples` and expose
+separate `operational_passed` and `bitwise_reproducibility_passed` booleans;
+strict `acceptance_passed` remains their conjunction. For version 1, inspect
+the per-tier gates, shutdown state, thermal/memory gates, and solo-hash records
+directly instead of treating a missing version-2 boolean as false.
 
 ## Implemented commands
 
-> The CLI, CPU fake-runtime tests, and real GPU attempts are implemented.
-> No sustained 1/2/4/8-agent result is accepted; a thermal-safe complete rerun
-> and resolution or explicit disposition of the parity failure remain pending.
+> The thermal controls and a complete staged 1/2/4/8-agent GPU campaign are
+> implemented and recorded. Operational gates pass at 45 seconds per tier, but
+> strict exact-hash acceptance still fails above one agent and longer sustained
+> capacity is not established.
 
 Quick smoke, one request per logical agent:
 
@@ -218,15 +255,17 @@ kernelcubed-agent-soak \
   --compiled
 ```
 
-Pending thermal-safe staged validation (controls implemented; result not run):
+Reproduce the completed 45-second staged campaign:
 
 ```bash
 kernelcubed-agent-soak \
-  --output artifacts/agent-finance-soak-thermal-safe.json \
+  --output artifacts/agent-finance-soak-thermal-safe-45s.json \
   --mode soak \
-  --duration-seconds 120 \
+  --duration-seconds 45 \
   --inter-tier-cooldown-seconds 120 \
-  --max-gpu-temperature-c 85 \
+  --cooldown-resume-max-gpu-temperature-c 65 \
+  --cooldown-resume-stability-seconds 30 \
+  --max-gpu-temperature-c 82 \
   --agent-counts 1,2,4,8 \
   --max-num-seqs 4 \
   --compiled
