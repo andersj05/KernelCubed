@@ -6,8 +6,10 @@
   "network_required": false,
   "task_count": 8,
   "tasks_file": "tasks.jsonl",
+  "generation_cases_file": "generation-cases.jsonl",
   "fixtures_file": "fixtures.json",
   "tasks_sha256": "ef9bce158f042f58f76e316bed207129aaf6b79d60b4984a2caf46515d8498c2",
+  "generation_cases_sha256": "0640ac79c892de172a98743ada9efec70e456b6f8362c252c119955ae3720d5b",
   "fixtures_sha256": "1af5420a5b33d487b458ad942a8bb3e4541145ead6b36269a513ba3cb7f30043",
   "categories": [
     "expected_tool",
