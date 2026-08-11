@@ -150,6 +150,31 @@ Expand coverage with held-out filings, ambiguous periods, stale data, unit
 conversion, conflicting sources, and adversarial evidence before using it as a
 readiness gate.
 
+## Recorded GPU baseline
+
+The committed
+[raw run](../results/agent-finance-mini/qwen35-0.8b-vllm-raw-greedy-seed0-dev69649ce/run.json)
+and
+[harness run](../results/agent-finance-mini/qwen35-0.8b-vllm-harness-greedy-seed0-dev5a73463/run.json)
+used greedy, thinking-disabled, natural-stop Qwen3.5-0.8B generation. Both
+`events.jsonl` sidecars pass the evaluator's independent authenticity audit:
+sequence, selected projections, token hashes, tools, fixture results, repair
+counts, case envelopes, and terminal run state all reconcile.
+
+Authenticity is separate from capability. Raw generation completed the protocol
+for 2/8 cases and passed 1/8 exact scores. Harness generation completed 5/8 but
+still passed 1/8. Four schema retries produced three parseable recoveries and
+zero score gains; two added unobserved source IDs, one restored a valid source,
+and one ran to the 512-token limit. All harness natural attempts match the raw
+attempts byte-for-byte, so the event stream isolates those repair effects.
+
+The first-turn prompts were 461--703 tokens before any tool result was added.
+That makes compact prompts and schemas a measurable optimization target. The
+next protocol experiment should constrain a small tool/final action envelope,
+derive allowed sources from observed fixture results, and bound repair to a
+short JSON-only continuation. Keep the unconstrained raw track as the natural
+capability control.
+
 ## Data classification and retention
 
 The committed mini-suite is synthetic. Generated traces are committable only
@@ -166,8 +191,9 @@ data, and retention/deletion policy per event stream.
 
 ## Implemented commands
 
-> The CLI and CPU fake-runtime tests are implemented. Real GPU acceptance is
-> still required before these commands establish model capability.
+> The CLI, CPU fake-runtime tests, and authentic GPU baselines are implemented.
+> The measured GPU runs failed the all-case capability gate, so these commands
+> do not establish finance-agent readiness.
 
 Quick raw protocol generation:
 
@@ -210,9 +236,12 @@ kernelcubed-agent-traces \
 ```
 
 Run the offline evaluator separately against each `traces.jsonl` and its
-`events.jsonl` sidecar. The evaluator owns expected answers; the generator does
-not. A generated `run.json` is accepted as authentic only when artifact hashes,
-event audit, and evaluator gates all pass.
+`events.jsonl` sidecar with `--require-event-log`. The evaluator owns expected
+answers; the generator does not. Artifact hashes and a passing event audit
+establish that the trace projection and attempt history are authentic.
+`all_cases_scoring_passed` and the source-grounding gates separately determine
+capability acceptance. A trace can therefore be authentic evidence of a failed
+model or harness behavior, as both recorded baselines are.
 
 ## External references
 

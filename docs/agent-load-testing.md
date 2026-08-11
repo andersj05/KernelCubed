@@ -2,10 +2,10 @@
 
 ## Purpose and non-purpose
 
-The soak benchmark asks whether one shared vLLM engine can sustain realistic,
-variable-length finance-shaped token traffic from 1, 2, 4, and 8 logical agent
-streams while preserving determinism, ordering, fairness, cleanup, and laptop
-memory headroom.
+The soak benchmark asks whether one shared vLLM engine can sustain
+variable-length, finance-shaped stress traffic from 1, 2, 4, and 8 logical
+agent streams while preserving determinism, ordering, fairness, cleanup, and
+laptop memory headroom.
 
 It deliberately uses greedy generation with `ignore_eos=true` to force exact
 256–512-token outputs. The resulting text is meaningless for model-quality
@@ -130,10 +130,81 @@ with `status`, `phase`, partial tiers, execution/close error, telemetry errors,
 and source provenance. Preserve failing artifacts; do not overwrite them with a
 rerun under the same output path.
 
+## Recorded RTX 4070 evidence
+
+The
+[smoke artifact](../results/qwen35-0.8b-agent-soak-smoke-256-512-dev4a7a347.json)
+used compiled BF16 vLLM 0.26.0, four active slots, 0.50 GPU-memory utilization,
+and one forced 256--512-token request per logical agent:
+
+| Agents | Load class | Requests | Output tok/s | Parity goodput | Solo-hash matches | Tier |
+| ---: | --- | ---: | ---: | ---: | ---: | :---: |
+| 1 | within slots | 1 | 120.60 | 120.60 | 1/1 | Pass |
+| 2 | within slots | 2 | 212.28 | 0.00 | 0/2 | Fail |
+| 4 | within slots | 4 | 362.08 | 85.76 | 1/4 | Fail |
+| 8 | queued overload | 8 | 365.99 | 0.00 | 0/8 | Fail |
+
+Every tier completed the expected requests with exact lengths and
+`finish_reason=length`, no request errors, no starvation, FIFO order, drained
+queues, request fairness 1.0, and observed late admission where applicable.
+The eight-agent tier's output-token fairness was 0.9559. The artifact still has
+`status=failed` and `acceptance_passed=false` because strict solo-golden
+token-hash parity failed at 2/4/8 agents.
+
+All smoke memory gates passed. Minimum GPU headroom was 2,529,165,312 bytes,
+GPU drift after maximum-shape warmup was 2,097,152 bytes, process-tree RSS drift
+was 1,179,648 bytes, and minimum system-available RAM was 12,145,016,832 bytes.
+The 41 embedded samples had no telemetry errors and recorded a 76 C peak. These
+measurements apply only to the short smoke, not the sustained attempt.
+
+### Exact BF16 batch-shape caveat
+
+The failing parity gate is a real reproducibility finding. Greedy sampling,
+fixed seed, exact output length, and a `length` finish reason did not make long
+BF16 Qwen3.5 outputs invariant to solo versus concurrent batch shape. The
+partial two-agent sustained tier later produced 55 mismatches in 56 completed
+requests and multiple non-golden hashes for the same profile. This does not
+erase the completion, fairness, or throughput measurements, but those tokens
+are not parity-qualified goodput and cannot support an exact-replay claim.
+
+vLLM documents an opt-in
+[`VLLM_BATCH_INVARIANT=1` mode](https://docs.vllm.ai/en/latest/examples/features/batch_invariance/),
+but it is not available for this hybrid checkpoint on local vLLM 0.26.0. A
+no-GPU selector check raises `RuntimeError: VLLM batch_invariant mode is not
+supported for GDN_ATTN.` The Qwen3.5 Gated DeltaNet backend does not advertise
+batch-invariance support. Revisit the official feature if upstream adds GDN
+support, then validate it locally before claiming Qwen3.5 compatibility.
+
+### Thermally interrupted sustained attempt
+
+The
+[partial sustained artifact](../results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
+is not a 20-minute result despite its filename. Its completed one-agent tier ran
+for 301.38 seconds, passed every tier gate, and produced 97 requests / 35,968
+tokens at 119.34 parity-qualified output tokens/s. The checkpoint was preserved
+during the two-agent tier after 56 more requests; 55 of those 56 failed solo
+hash parity. Four- and eight-agent sustained tiers never ran.
+
+The operator interrupted the run for thermal safety. External live
+`nvidia-smi` observations, which are not embedded in the JSON, reached 85 C
+at one-agent +158.5 seconds and 86 C with software thermal slowdown active near
++287.6 seconds; the GPU was still 86 C during the two-agent tier. The partial
+artifact has `status=running`, `phase=tier_2_agents`, and no finalized memory
+summary, terminal stop reason, or acceptance gates. It therefore cannot
+independently prove the thermal cause and must never be presented as accepted.
+
+Thermal cutoff and inter-tier cooldown controls are now implemented. The
+pending safe run should use staged 120-second tiers, 120-second cooldowns, and
+an 85 C cutoff that preserves a terminal checkpoint. Then reproduce the parity
+issue across controlled eager/compiled and batch-shape runs. Do not weaken the
+strict parity gate merely to turn the current result green. No thermal-safe
+rerun result has been recorded yet.
+
 ## Implemented commands
 
-> The CLI and CPU fake-runtime tests are implemented. Real GPU acceptance is
-> still required before these commands establish sustained-serving behavior.
+> The CLI, CPU fake-runtime tests, and real GPU attempts are implemented.
+> No sustained 1/2/4/8-agent result is accepted; a thermal-safe complete rerun
+> and resolution or explicit disposition of the parity failure remain pending.
 
 Quick smoke, one request per logical agent:
 
@@ -147,13 +218,15 @@ kernelcubed-agent-soak \
   --compiled
 ```
 
-Sustained acceptance, five minutes per tier:
+Pending thermal-safe staged validation (controls implemented; result not run):
 
 ```bash
 kernelcubed-agent-soak \
-  --output artifacts/agent-finance-soak-acceptance.json \
+  --output artifacts/agent-finance-soak-thermal-safe.json \
   --mode soak \
-  --duration-seconds 300 \
+  --duration-seconds 120 \
+  --inter-tier-cooldown-seconds 120 \
+  --max-gpu-temperature-c 85 \
   --agent-counts 1,2,4,8 \
   --max-num-seqs 4 \
   --compiled
@@ -168,3 +241,4 @@ a finding to diagnose, not a result to suppress.
 - [vLLM serving benchmark CLI](https://docs.vllm.ai/en/latest/cli/bench/serve/)
 - [vLLM Qwen3.5 deployment recipe](https://docs.vllm.ai/projects/recipes/en/stable/Qwen/Qwen3.5.html)
 - [Qwen3.5-0.8B model card](https://huggingface.co/Qwen/Qwen3.5-0.8B)
+- [vLLM batch-invariance feature](https://docs.vllm.ai/en/latest/examples/features/batch_invariance/)

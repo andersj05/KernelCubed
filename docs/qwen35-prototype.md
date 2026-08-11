@@ -5,13 +5,15 @@ One shared text-only model now serves independent logical sessions through
 token-level scheduling, streaming output, bounded admission, cancellation, and
 per-session FIFO ordering. The accepted 0.50 and 0.75 VRAM profiles pass exact
 solo-versus-concurrent token parity, repeat consistency, late-request admission,
-and cancellation/recovery gates.
+and cancellation/recovery gates for the earlier 32-token control workload.
 
-This is not yet a production-hardening result: realistic variable-length agent
-traffic, long contexts, sustained churn, OOM recovery, and financial/tool-use
-quality remain open gates. Qwen3.5-0.8B is the fixed hardware target, so the
-project will measure and improve the harness around it while keeping capability
-claims separate from inference-mechanics results.
+This is not yet a production-hardening result. Real natural-stop finance traces
+now establish a failed 1/8 capability baseline, and forced 256--512-token GPU
+traffic establishes scheduling and memory behavior but exposes batch-shape hash
+divergence. The sustained 1/2/4/8-agent acceptance run remains incomplete after
+a thermal-safety interruption. Qwen3.5-0.8B is the fixed hardware target, so
+capability, load mechanics, reproducibility, and thermal safety remain separate
+gates.
 
 The original Qwen3-0.6B CUDA work remains in the repository as a separate,
 architecture-specific prototype. Its head-128/GQA2 kernel does not apply to
@@ -441,19 +443,41 @@ with the unit tests, this establishes the current FIFO/isolation contract, not
 parallel GPU inference or long-soak safety. A request queued behind another
 whole generation waited for that generation to finish.
 
-## Financial-agent evaluation scaffold
+## Recorded financial-agent milestone
 
 The bundled `benchmarks/agent-finance-mini` suite provides eight deterministic
 offline cases for tool selection, no-tool answers, clarification, exact numeric
 types, parallel calls, source attribution, prompt-injection resistance, and
 multi-step outcomes. The strict scorer validates saved traces; it does not run
-the model or prove financial-research capability. No accepted real-model trace
-exists yet.
+the model or prove financial-research capability.
 
-See the [offline financial-agent evaluation guide](agent-eval.md) for the trace
-schema, exact scoring rules, immutable provenance arguments, and the current
-limitation that harness repair counts are producer-reported rather than
-independently replayed.
+The committed [raw](../results/agent-finance-mini/qwen35-0.8b-vllm-raw-greedy-seed0-dev69649ce/evaluation.json)
+and [harness](../results/agent-finance-mini/qwen35-0.8b-vllm-harness-greedy-seed0-dev5a73463/evaluation.json)
+GPU traces both pass append-only event authenticity audit. Raw generation
+completed 2/8 protocols and passed 1/8 exact cases. The harness completed 5/8
+protocols but still passed 1/8; its four audited retries recovered syntax three
+times, improved no score, introduced two grounding regressions, restored one
+valid source, and produced one 512-token runaway. See the
+[offline evaluation guide](agent-eval.md) for the case interpretation and
+generic structured-decoding, grounding, normalization, and eval-expansion work.
+
+The forced-length
+[1/2/4/8-agent smoke](../results/qwen35-0.8b-agent-soak-smoke-256-512-dev4a7a347.json)
+completed all requests with exact lengths, no errors, FIFO order, late
+admission, full cleanup, and request fairness 1.0. Throughput rose from 120.60
+output tokens/s at one agent to 365.99 at eight queued agents. Strict
+solo-golden hash parity passed only the one-agent tier, so the artifact failed
+acceptance. This does not contradict the earlier 32-token parity result: it is
+a different, much longer BF16 workload and batch shape.
+
+The
+[partial sustained checkpoint](../results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
+contains a passing five-minute one-agent tier but was interrupted during the
+two-agent tier for thermal safety. Live external telemetry reached 86 C with
+software thermal slowdown; those observations are not embedded in the partial
+JSON, which has no terminal status or finalized memory summary. It is not an
+accepted sustained result. The pending rerun will use staged 120-second tiers,
+cooldown between tiers, and a configurable thermal cutoff.
 
 ## Correctness and serving boundaries
 
@@ -468,7 +492,8 @@ Implemented gates:
 - conservative recurrent-cache rewind behavior
 - vLLM text-only construction, FCFS scheduling, chunked prefill, FP32 recurrent
   state, bounded pending work, and separate active-sequence capacity
-- exact vLLM solo-versus-concurrent tokens at concurrency 1/2/4
+- exact vLLM solo-versus-concurrent tokens at concurrency 1/2/4 for 32-token
+  outputs
 - token-level late admission, running cancellation, post-cancel recovery, and
   repeated-cancellation lifecycle cleanup
 - adapter and engine queue telemetry plus whole-GPU engine-ready memory
@@ -477,34 +502,38 @@ Implemented gates:
 
 Not yet established:
 
-- realistic variable-length traffic, 256-512-token decodes, broad fairness, or
-  long-soak cache isolation under churn
+- accepted 256--512-token cross-batch parity or thermal-safe sustained
+  1/2/4/8-agent churn
 - safe 8/16/32K multi-session capacity, native 262K context, or OOM recovery
 - vLLM hybrid prefix caching, Mamba cache align/all modes, MTP, or quantization
 - an accepted SGLang control
 - an OpenAI-compatible long-lived serving process and orchestration harness
 - model quality for financial research, tool use, or prompt-injection defense
-- independently auditable harness repair attempts
 - accepted static/compiled Transformers cache configurations
 
 ## Next acceptance gates
 
-1. Generate raw and harness traces from Qwen3.5-0.8B for the bundled financial
-   suite. Record every model attempt, tool result, output token count, latency,
-   and immutable model/runtime/config provenance. Treat failures as model or
-   prompt/harness work, not scheduler evidence.
-2. Add a realistic serving workload with variable prompt lengths, 256-512-token
-   outputs, staggered arrivals, cancellation churn, and p50/p95/p99 TTFT, TPOT,
-   completion latency, queue delay, and aggregate throughput.
-3. Run sustained 1/2/4/8-session soak tests, then measure 8/16/32K admission
-   boundaries, exceptions, engine restart, and OOM recovery with explicit
-   resident-cache, transient-prefill, and allocator safety budgets.
-4. Add the long-lived OpenAI-compatible service adapter used by the agent
+1. Add constrained JSON action/final decoding, observed-source allowlists,
+   bounded semantics-preserving repair, safe lookup normalization, and smaller
+   prompts/schemas. Preserve the raw track as the natural capability control.
+2. Expand held-out evals for routing, clarification, arithmetic, units,
+   multi-step state, grounding, prompt injection, and runaway behavior; use
+   them for distillation or fine-tuning without case-specific oracle prompts.
+3. Reproduce the long-output hash divergence under controlled eager/compiled
+   and batch shapes. vLLM 0.26's documented batch-invariant mode rejects this
+   checkpoint's GDN backend, so do not claim it as a current workaround.
+4. Complete the thermal-safe staged 1/2/4/8-agent rerun with cooldown and cutoff,
+   then attempt longer soak tiers. Keep the strict parity gate and preserve every
+   partial artifact.
+5. Measure 8/16/32K admission boundaries, exceptions, engine restart, and OOM
+   recovery with explicit resident-cache, transient-prefill, and allocator
+   safety budgets.
+6. Add the long-lived OpenAI-compatible service adapter used by the agent
    harness. Preserve complete-prompt semantics, bounded queues, request IDs,
    cooperative cancellation, and source/tool telemetry.
-5. Ablate vLLM prefix caching plus Mamba align/all, MTP, and weight-only INT8/INT4.
+7. Ablate vLLM prefix caching plus Mamba align/all, MTP, and weight-only INT8/INT4.
    Keep FP32 recurrent state unless long-rollout logits and task results pass.
-6. Profile representative accepted traffic. Write a Qwen3.5-specific kernel
+8. Profile representative accepted traffic. Write a Qwen3.5-specific kernel
    only for a demonstrated hotspot and require at least a 15 percent
    end-to-end gain with parity.
 
@@ -516,3 +545,4 @@ Official references:
 - [Transformers cache documentation](https://huggingface.co/docs/transformers/v5.0.0/kv_cache)
 - [vLLM Qwen3.5 recipe](https://docs.vllm.ai/projects/recipes/en/latest/Qwen/Qwen3.5.html)
 - [vLLM AsyncLLM API](https://docs.vllm.ai/en/latest/api/vllm/v1/engine/async_llm/)
+- [vLLM batch-invariance feature](https://docs.vllm.ai/en/latest/examples/features/batch_invariance/)

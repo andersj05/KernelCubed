@@ -14,6 +14,28 @@ capability baseline, not a claim that the model is ready to make unsupervised
 financial decisions. See the official
 [Qwen3.5-0.8B model card](https://huggingface.co/Qwen/Qwen3.5-0.8B).
 
+## Current readiness
+
+The measured evidence supports a shared prototype service, not an autonomous
+finance agent:
+
+- The earlier 32-token vLLM control proves token-level continuous admission,
+  cancellation/recovery, FIFO sessions, and four-request scaling on this GPU.
+- The [raw and harness capability runs](agent-eval.md) are authentic,
+  natural-stop traces, but each passes only 1/8 exact cases. Harness retry
+  improves protocol completion from 2/8 to 5/8 without improving the score and
+  can weaken source grounding.
+- The
+  [forced 256--512-token smoke](../results/qwen35-0.8b-agent-soak-smoke-256-512-dev4a7a347.json)
+  completes and cleans up 1/2/4/8 logical-agent traffic, but strict solo-hash
+  parity fails above one agent. Its text is load only, never finance evidence.
+- The
+  [sustained checkpoint](../results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
+  is incomplete after a thermal-safety interruption and has no terminal
+  acceptance state. A staged, cooled, temperature-bounded rerun is pending.
+
+Keep these four claims separate in downstream status pages and release gates.
+
 ## Deployment shape
 
 ```mermaid
@@ -33,6 +55,11 @@ prototype profile permits eight logical sessions but configures
 `max_num_seqs=4`; therefore the eight-agent tier intentionally queues work over
 four active engine slots. It must be described as queued overload, never as
 eight simultaneously resident models.
+
+Here, the accepted profile refers to the earlier 32-token control workload.
+The forced 256--512-token smoke uses the same eight-session/four-slot shape but
+is not accepted because concurrent outputs fail strict solo-hash parity. The
+capacity description remains valid; exact long-output replay does not.
 
 Every turn submits its complete, already-tokenized prompt. A logical session
 adds admission, ordering, and telemetry only. It does not own a private vLLM
@@ -135,6 +162,27 @@ does not configure CPU KV-cache or weight offload, so host RAM must not be
 reported as extra VRAM. Add offload only behind a separate latency, throughput,
 and memory experiment.
 
+## Recommended build order
+
+1. Put constrained decoding around a compact action envelope and final-answer
+   schema. Keep an unconstrained raw path for capability measurement.
+2. Build a dynamic evidence allowlist from tool results and reject unobserved
+   source IDs. Normalize only safe deterministic lookup aliases and log both
+   raw and normalized arguments.
+3. Make repair short, JSON-only, semantics-preserving, and reject it if
+   grounding worsens. Do not use a general second free-form generation.
+4. Expand held-out evals by routing, schema, execution, multi-step state,
+   numeric/units, grounding, injection, and termination; then distill or
+   fine-tune against the broader training split.
+5. Resolve or explicitly contain cross-batch token nondeterminism before any
+   workflow depends on exact replay. Do not silently substitute semantic
+   similarity for the existing strict gate.
+6. Complete the pending thermal-safe 1/2/4/8-agent validation before selecting
+   service limits or claiming sustained capacity.
+
+These changes are generic small-model scaffolding, not case-specific answers
+for the eight committed fixtures.
+
 ## Integration checklist
 
 1. Pin model revision, tokenizer/chat-template hash, vLLM version, runtime source
@@ -150,7 +198,10 @@ and memory experiment.
 6. Keep capability evaluation and load testing separate as specified in
    [agent-trace-schema.md](agent-trace-schema.md) and
    [agent-load-testing.md](agent-load-testing.md).
-7. Require human review before financial research affects a portfolio, order,
+7. Treat output-token hashes as batch-shape-sensitive until the long-output
+   parity finding is resolved; persist prompts, tokens, runtime options, and
+   batch/concurrency context for replay analysis.
+8. Require human review before financial research affects a portfolio, order,
    external communication, or any other consequential action.
 
 ## External references

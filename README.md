@@ -78,7 +78,7 @@ The current milestone deliberately has two independent tracks:
   by default. This measures continuous scheduling, latency, fairness, cleanup,
   and GPU/host-memory behavior; its generated text is not a quality result.
 
-Start with the CPU-tested smoke interfaces:
+Reproduce the measured interfaces:
 
 ```bash
 kernelcubed-agent-traces \
@@ -98,8 +98,30 @@ The [orchestration handoff](docs/agent-orchestration-handoff.md) defines what a
 future agent repository can rely on and what it must own. The
 [trace contract](docs/agent-trace-schema.md) and
 [load-testing contract](docs/agent-load-testing.md) define the evidence and
-acceptance gates. Real GPU artifacts are required before either command is
-described as an accepted model-quality or sustained-serving result.
+acceptance gates.
+
+The committed natural-stop GPU baselines are the
+[raw trace run](results/agent-finance-mini/qwen35-0.8b-vllm-raw-greedy-seed0-dev69649ce/evaluation.json)
+and
+[harness trace run](results/agent-finance-mini/qwen35-0.8b-vllm-harness-greedy-seed0-dev5a73463/evaluation.json).
+Both append-only event logs pass authenticity audit. Raw Qwen completed the
+protocol in 2/8 cases and passed 1/8 exact-score cases; the harness raised
+protocol completion to 5/8 but still passed only 1/8. Its four retries produced
+three syntax recoveries, no score gains, two source-grounding regressions, one
+grounding recovery, and one 512-token runaway. This is a useful capability
+baseline, not autonomous-finance readiness.
+
+The
+[256--512-token smoke artifact](results/qwen35-0.8b-agent-soak-smoke-256-512-dev4a7a347.json)
+completed all 1/2/4/8-agent tiers without request errors, starvation, FIFO
+failure, or queue leakage, reaching 365.99 output tokens/s at eight queued
+agents. It failed acceptance because long BF16 outputs changed token hashes
+between solo and concurrent batch shapes at 2/4/8 agents. The separate
+[sustained artifact](results/qwen35-0.8b-agent-soak-20m-256-512-dev37ccd16.json)
+is an operator-interrupted checkpoint, not a completed result: only the
+one-agent tier passed before the two-agent tier was interrupted for thermal
+safety. See the load-testing contract for the external thermal observations
+and the pending thermal-safe rerun.
 
 ## Legacy Qwen3-0.6B attention benchmark
 
