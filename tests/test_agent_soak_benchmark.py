@@ -54,6 +54,16 @@ class RecordingClock:
         return time.perf_counter()
 
 
+class StaticClock:
+    def __init__(self, value: float = 100.0) -> None:
+        self.value = value
+        self.calls = 0
+
+    def __call__(self) -> float:
+        self.calls += 1
+        return self.value
+
+
 class RecordingSleeper:
     def __init__(self) -> None:
         self.delays: list[float] = []
@@ -237,6 +247,68 @@ class FakeSoakRuntime:
         self.closed = True
 
 
+class TierThermalTelemetry(FakeTelemetry):
+    def __init__(
+        self,
+        runtime: FakeSoakRuntime,
+        *,
+        trigger_temperature_c: float,
+    ) -> None:
+        super().__init__()
+        self.runtime = runtime
+        self.trigger_temperature_c = trigger_temperature_c
+
+    def __call__(self) -> dict[str, object]:
+        sample = super().__call__()
+        if any(
+            request_id.startswith("soak-1-agent-")
+            for _, request_id, _ in self.runtime.requests
+        ):
+            sample["gpu_temperature_c"] = self.trigger_temperature_c
+        return sample
+
+
+class BlockingSecondTierRuntime(FakeSoakRuntime):
+    def __init__(self) -> None:
+        super().__init__()
+        self.second_tier_started = asyncio.Event()
+        self._release_second_tier = asyncio.Event()
+
+    async def generate(
+        self,
+        session_id,
+        prompt_ids,
+        *,
+        max_new_tokens,
+        sampling,
+        request_id,
+    ) -> VLLMGenerationResult:
+        if self._phase(request_id) == "tier" and request_id.endswith("turn-1"):
+            self.sampling.append(sampling)
+            self.requests.append((session_id, request_id, max_new_tokens))
+            self.pending += 1
+            self.session_active[session_id] += 1
+            self.second_tier_started.set()
+            try:
+                await self._release_second_tier.wait()
+            finally:
+                self.pending -= 1
+                self.session_active[session_id] -= 1
+            raise AssertionError("blocked request unexpectedly resumed")
+        return await super().generate(
+            session_id,
+            prompt_ids,
+            max_new_tokens=max_new_tokens,
+            sampling=sampling,
+            request_id=request_id,
+        )
+
+
+class FailingCloseRuntime(FakeSoakRuntime):
+    async def close(self) -> None:
+        raise RuntimeError("injected close failure")
+
+
 def make_config(root: Path, **overrides) -> SoakConfig:
     (root / "config.json").write_text("{}\n", encoding="utf-8")
     values = {
@@ -309,6 +381,10 @@ class AgentSoakHelperTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "active sequences"):
             validate_config(SoakConfig(max_num_seqs=9))
+        with self.assertRaisesRegex(ValueError, "cooldown"):
+            validate_config(SoakConfig(inter_tier_cooldown_seconds=-0.1))
+        with self.assertRaisesRegex(ValueError, "temperature"):
+            validate_config(SoakConfig(max_gpu_temperature_c=0))
 
     def test_parser_maps_smoke_soak_memory_and_engine_controls(self) -> None:
         args = build_parser().parse_args(
@@ -329,6 +405,10 @@ class AgentSoakHelperTests(unittest.TestCase):
                 "--allow-missing-telemetry",
                 "--min-host-available-mib",
                 "3072",
+                "--inter-tier-cooldown-seconds",
+                "120",
+                "--max-gpu-temperature-c",
+                "85",
             ]
         )
         config = config_from_args(args)
@@ -340,6 +420,8 @@ class AgentSoakHelperTests(unittest.TestCase):
         self.assertTrue(config.eager)
         self.assertFalse(config.require_telemetry)
         self.assertEqual(config.min_host_available_bytes, 3072 * MIB)
+        self.assertEqual(config.inter_tier_cooldown_seconds, 120)
+        self.assertEqual(config.max_gpu_temperature_c, 85)
 
     def test_system_telemetry_is_na_safe_and_includes_system_capacity(self) -> None:
         fake_process = SimpleNamespace(
@@ -667,6 +749,188 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             self.assertTrue(runtime.closed)
+
+    async def test_configured_cooldown_runs_before_every_measured_tier(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = FakeSoakRuntime()
+            sleeper = RecordingSleeper()
+            clock = StaticClock()
+            result = await run_soak_async(
+                make_config(
+                    root,
+                    agent_counts=(1, 2),
+                    inter_tier_cooldown_seconds=0.007,
+                ),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _, selected=runtime: selected,
+                telemetry_provider=FakeTelemetry(),
+                clock=clock,
+                sleeper=sleeper,
+            )
+
+            self.assertTrue(result["acceptance_passed"])
+            self.assertEqual(
+                [row["before_agents"] for row in result["cooldowns"]],
+                [1, 2],
+            )
+            self.assertEqual(
+                [row["after_phase"] for row in result["cooldowns"]],
+                ["solo_goldens", "tier_1_agents"],
+            )
+            self.assertTrue(
+                all(row["status"] == "completed" for row in result["cooldowns"])
+            )
+            self.assertEqual(sleeper.delays.count(0.007), 2)
+            self.assertEqual(
+                result["configuration"]["inter_tier_cooldown_seconds"],
+                0.007,
+            )
+            self.assertGreater(clock.calls, 0)
+
+    async def test_thermal_limit_stops_admission_and_retains_exact_trigger(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = FakeSoakRuntime(delay_seconds=0.02)
+            telemetry = TierThermalTelemetry(
+                runtime,
+                trigger_temperature_c=75.0,
+            )
+            result = await run_soak_async(
+                make_config(
+                    root,
+                    agent_counts=(1, 2),
+                    requests_per_agent=3,
+                    telemetry_interval_seconds=0.001,
+                    max_telemetry_samples=2,
+                    max_gpu_temperature_c=70.0,
+                ),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _, selected=runtime: selected,
+                telemetry_provider=telemetry,
+                sleeper=RecordingSleeper(),
+            )
+
+            self.assertEqual(result["status"], "thermal_limit")
+            self.assertFalse(result["acceptance_passed"])
+            self.assertTrue(result["shutdown_complete"])
+            self.assertTrue(runtime.closed)
+            self.assertEqual(len(result["tiers"]), 1)
+            tier = result["tiers"][0]
+            self.assertEqual(tier["request_count"], 1)
+            self.assertEqual(tier["end_reasons"], {"0": "thermal_limit"})
+            self.assertFalse(tier["gates"]["completed_expected_requests"])
+            self.assertFalse(result["gates"]["execution_completed"])
+            self.assertFalse(result["gates"]["thermal_limit_not_reached"])
+            self.assertEqual(
+                result["thermal_limit"]["trigger_sample"]["gpu_temperature_c"],
+                75.0,
+            )
+            self.assertEqual(
+                result["thermal_limit"]["trigger_sample"]["phase"],
+                "tier_1_agents",
+            )
+            self.assertEqual(
+                result["thermal_limit"]["observed_max_gpu_temperature_c"],
+                75.0,
+            )
+            self.assertEqual(result["memory"]["peak_gpu_temperature_c"], 75.0)
+            self.assertEqual(result["telemetry"]["sample_count"], 2)
+            self.assertGreater(result["telemetry"]["dropped_sample_count"], 0)
+            self.assertEqual(result["queue_at_shutdown"]["adapter_queue_depth"], 0)
+
+            artifact = json.loads((root / "soak.json").read_text(encoding="utf-8"))
+            self.assertEqual(artifact["status"], "thermal_limit")
+            self.assertTrue(artifact["shutdown_complete"])
+            self.assertEqual(
+                artifact["thermal_limit"]["trigger_sample"]["gpu_temperature_c"],
+                75.0,
+            )
+            self.assertEqual(
+                artifact["telemetry"]["observed_max_gpu_temperature_c"],
+                75.0,
+            )
+
+    async def test_task_cancellation_checkpoints_partial_tier_and_drains_queue(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = BlockingSecondTierRuntime()
+            task = asyncio.create_task(
+                run_soak_async(
+                    make_config(
+                        root,
+                        agent_counts=(1,),
+                        requests_per_agent=3,
+                        checkpoint_interval_seconds=10.0,
+                    ),
+                    tokenizer=FakeTokenizer(),
+                    runtime_factory=lambda _, selected=runtime: selected,
+                    telemetry_provider=FakeTelemetry(),
+                    sleeper=RecordingSleeper(),
+                )
+            )
+            await asyncio.wait_for(runtime.second_tier_started.wait(), timeout=1.0)
+            task.cancel()
+            result = await asyncio.wait_for(task, timeout=1.0)
+
+            self.assertEqual(result["status"], "interrupted")
+            self.assertFalse(result["acceptance_passed"])
+            self.assertTrue(result["shutdown_complete"])
+            self.assertTrue(runtime.closed)
+            self.assertEqual(runtime.pending, 0)
+            self.assertEqual(result["tiers"], [])
+            self.assertEqual(result["in_progress"]["completed_request_count"], 1)
+            self.assertEqual(len(result["in_progress"]["requests"]), 1)
+            self.assertEqual(
+                result["in_progress"]["end_reasons"],
+                {"0": "interrupted"},
+            )
+            self.assertEqual(result["queue_at_shutdown"]["adapter_queue_depth"], 0)
+            self.assertEqual(result["queue_at_shutdown"]["pending_requests"], 0)
+            self.assertEqual(result["queue_at_shutdown"]["active_request_ids"], 0)
+            self.assertFalse(result["gates"]["execution_completed"])
+            self.assertFalse(result["gates"]["all_tiers"])
+            self.assertGreaterEqual(result["telemetry"]["sample_count"], 2)
+
+            artifact = json.loads((root / "soak.json").read_text(encoding="utf-8"))
+            self.assertEqual(artifact["status"], "interrupted")
+            self.assertTrue(artifact["shutdown_complete"])
+            self.assertEqual(
+                artifact["in_progress"]["completed_request_count"],
+                1,
+            )
+            self.assertGreaterEqual(artifact["telemetry"]["sample_count"], 2)
+            self.assertEqual(
+                artifact["queue_at_shutdown"]["adapter_queue_depth"],
+                0,
+            )
+
+    async def test_close_failure_never_marks_shutdown_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = FailingCloseRuntime()
+            result = await run_soak_async(
+                make_config(root, agent_counts=(1,)),
+                tokenizer=FakeTokenizer(),
+                runtime_factory=lambda _, selected=runtime: selected,
+                telemetry_provider=FakeTelemetry(),
+                sleeper=RecordingSleeper(),
+            )
+
+            self.assertEqual(result["status"], "failed")
+            self.assertFalse(result["acceptance_passed"])
+            self.assertFalse(result["shutdown_complete"])
+            self.assertEqual(
+                result["close_error"]["message"],
+                "injected close failure",
+            )
+            artifact = json.loads((root / "soak.json").read_text(encoding="utf-8"))
+            self.assertEqual(artifact["status"], "failed")
+            self.assertFalse(artifact["shutdown_complete"])
 
     async def test_outer_failure_keeps_atomic_checkpoint_and_closes_runtime(
         self,

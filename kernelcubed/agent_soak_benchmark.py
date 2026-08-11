@@ -91,6 +91,8 @@ class SoakConfig:
     request_timeout_seconds: float = 180.0
     checkpoint_interval_seconds: float = 30.0
     telemetry_interval_seconds: float = 1.0
+    inter_tier_cooldown_seconds: float = 0.0
+    max_gpu_temperature_c: float | None = None
     max_request_records_per_tier: int = 10_000
     max_telemetry_samples: int = 2_048
     require_telemetry: bool = True
@@ -377,6 +379,10 @@ def validate_config(config: SoakConfig) -> None:
             raise ValueError(f"{name} must be positive")
     if config.arrival_stagger_seconds < 0 or config.think_time_seconds < 0:
         raise ValueError("arrival stagger and think time cannot be negative")
+    if config.inter_tier_cooldown_seconds < 0:
+        raise ValueError("inter_tier_cooldown_seconds cannot be negative")
+    if config.max_gpu_temperature_c is not None and config.max_gpu_temperature_c <= 0:
+        raise ValueError("max_gpu_temperature_c must be positive when configured")
     if config.max_num_batched_tokens < config.max_num_seqs:
         raise ValueError("max_num_batched_tokens must be at least max_num_seqs")
     if not 0 < config.gpu_memory_utilization <= 1:
@@ -834,7 +840,8 @@ async def _run_tier(
     sampling: VLLMSampling,
     clock: Callable[[], float],
     sleeper: Sleeper,
-    checkpoint: Callable[[Sequence[Mapping[str, Any]], float], None],
+    checkpoint: Callable[[Sequence[Mapping[str, Any]], float, Mapping[int, str]], None],
+    stop_reason: Callable[[], str | None],
 ) -> dict[str, Any]:
     group_started = clock()
     deadline = group_started + config.duration_seconds
@@ -851,6 +858,10 @@ async def _run_tier(
             await sleeper(initial_delay)
         turn_index = 0
         while True:
+            reason = stop_reason()
+            if reason is not None:
+                end_reasons[agent_index] = reason
+                return
             if config.mode == "smoke" and turn_index >= config.requests_per_agent:
                 end_reasons[agent_index] = "request_count_reached"
                 return
@@ -879,6 +890,9 @@ async def _run_tier(
                     clock=clock,
                 )
                 observations.append(row)
+            except asyncio.CancelledError:
+                end_reasons[agent_index] = "interrupted"
+                raise
             except Exception as exc:  # noqa: BLE001 - retain a bounded failed artifact
                 errors.append(
                     {
@@ -893,11 +907,24 @@ async def _run_tier(
             now = clock()
             if now - last_checkpoint >= config.checkpoint_interval_seconds:
                 last_checkpoint = now
-                checkpoint(tuple(observations), now - group_started)
+                checkpoint(tuple(observations), now - group_started, end_reasons)
             if config.think_time_seconds:
                 await sleeper(config.think_time_seconds)
 
-    await asyncio.gather(*(worker(index) for index in range(agents)))
+    workers = [
+        asyncio.create_task(worker(index), name=f"soak-worker-{agents}-{index}")
+        for index in range(agents)
+    ]
+    try:
+        await asyncio.gather(*workers)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        for index in range(agents):
+            end_reasons.setdefault(index, "interrupted")
+        checkpoint(tuple(observations), clock() - group_started, end_reasons)
+        raise
     finished = clock()
     return _summarize_tier(
         agents=agents,
@@ -913,6 +940,28 @@ async def _run_tier(
         queue_state=_queue_state(runtime),
         min_fairness=config.min_fairness,
     )
+
+
+async def _cooldown_or_thermal_stop(
+    seconds: float,
+    *,
+    sleeper: Sleeper,
+    thermal_stop: asyncio.Event,
+) -> bool:
+    """Wait for a cooldown, returning false when a thermal trip ends it early."""
+    sleep_task = asyncio.ensure_future(sleeper(seconds))
+    thermal_task = asyncio.create_task(thermal_stop.wait())
+    try:
+        await asyncio.wait(
+            (sleep_task, thermal_task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        return not thermal_stop.is_set()
+    finally:
+        for task in (sleep_task, thermal_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(sleep_task, thermal_task, return_exceptions=True)
 
 
 async def _warm_max_shape(
@@ -964,10 +1013,13 @@ async def _solo_goldens(
     prompts: Sequence[Sequence[int]],
     sampling: VLLMSampling,
     timeout_seconds: float,
+    stop_reason: Callable[[], str | None],
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     hashes: dict[str, str] = {}
     records: list[dict[str, Any]] = []
     for index, profile in enumerate(profiles):
+        if stop_reason() is not None:
+            break
         result = await asyncio.wait_for(
             runtime.generate(
                 f"soak-agent-{index % session_count}",
@@ -1001,6 +1053,7 @@ def _memory_summary(
     samples: Sequence[Mapping[str, Any]],
     dropped_samples: int,
     config: SoakConfig,
+    observed_max_temperature_c: float | None = None,
 ) -> dict[str, Any]:
     gpu_samples = [
         int(sample["gpu_used_bytes"])
@@ -1097,8 +1150,11 @@ def _memory_summary(
         "peak_gpu_utilization_percent": (
             max(utilization_samples) if utilization_samples else None
         ),
-        "peak_gpu_temperature_c": (
-            max(temperature_samples) if temperature_samples else None
+        "peak_gpu_temperature_c": max(
+            [*temperature_samples, observed_max_temperature_c]
+            if observed_max_temperature_c is not None
+            else temperature_samples,
+            default=None,
         ),
         "peak_gpu_power_watts": max(power_samples) if power_samples else None,
         "minimum_gpu_headroom_bytes": min_headroom,
@@ -1190,6 +1246,7 @@ async def run_soak_async(
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "status": "running",
+        "shutdown_complete": False,
         "phase": "initializing_engine",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "command": sys.argv,
@@ -1247,19 +1304,6 @@ async def run_soak_async(
     }
 
     output_claimed = False
-
-    def checkpoint() -> None:
-        nonlocal output_claimed
-        if config.output is not None:
-            result["checkpoint_count"] += 1
-            _atomic_write_json(
-                config.output,
-                result,
-                replace_existing=output_claimed,
-            )
-            output_claimed = True
-
-    checkpoint()
     factory = runtime_factory or _default_runtime_factory
     provider = telemetry_provider or SystemTelemetry()
     runtime: Any | None = None
@@ -1270,9 +1314,78 @@ async def run_soak_async(
     phase = {"name": "initializing_engine"}
     baseline: dict[str, Any] | None = None
     final_sample: dict[str, Any] | None = None
+    thermal_stop = asyncio.Event()
+    observed_max_temperature_c: float | None = None
+    thermal_trigger_sample: dict[str, Any] | None = None
+    terminal_status: str | None = None
+    result["cooldowns"] = []
+    result["thermal_limit"] = {
+        "configured_max_gpu_temperature_c": config.max_gpu_temperature_c,
+        "triggered": False,
+        "observed_max_gpu_temperature_c": None,
+        "trigger_sample": None,
+    }
+
+    def checkpoint() -> None:
+        nonlocal output_claimed
+        result["telemetry"] = {
+            "sample_count": len(telemetry_samples),
+            "dropped_sample_count": dropped_samples,
+            "error_count": len(telemetry_errors),
+            "errors": list(telemetry_errors),
+            "observed_max_gpu_temperature_c": observed_max_temperature_c,
+            "peak_gpu_used_bytes": max(
+                (
+                    int(sample["gpu_used_bytes"])
+                    for sample in telemetry_samples
+                    if sample.get("gpu_used_bytes") is not None
+                ),
+                default=None,
+            ),
+            "minimum_gpu_free_bytes": min(
+                (
+                    int(sample["gpu_free_bytes"])
+                    for sample in telemetry_samples
+                    if sample.get("gpu_free_bytes") is not None
+                ),
+                default=None,
+            ),
+            "peak_host_rss_bytes": max(
+                (
+                    int(sample["host_rss_bytes"])
+                    for sample in telemetry_samples
+                    if sample.get("host_rss_bytes") is not None
+                ),
+                default=None,
+            ),
+            "minimum_host_available_bytes": min(
+                (
+                    int(sample["system_available_ram_bytes"])
+                    for sample in telemetry_samples
+                    if sample.get("system_available_ram_bytes") is not None
+                ),
+                default=None,
+            ),
+            "latest_retained_sample": (
+                dict(telemetry_samples[-1]) if telemetry_samples else None
+            ),
+            "samples": list(telemetry_samples),
+        }
+        result["telemetry_errors"] = list(telemetry_errors)
+        if config.output is not None:
+            result["checkpoint_count"] += 1
+            _atomic_write_json(
+                config.output,
+                result,
+                replace_existing=output_claimed,
+            )
+            output_claimed = True
+
+    checkpoint()
 
     async def take_sample(sample_phase: str) -> dict[str, Any] | None:
-        nonlocal dropped_samples
+        nonlocal dropped_samples, observed_max_temperature_c
+        nonlocal terminal_status, thermal_trigger_sample
         try:
             sample = await _telemetry_sample(provider, clock=clock, phase=sample_phase)
         except Exception as exc:  # noqa: BLE001 - telemetry failure is an artifact gate
@@ -1285,12 +1398,48 @@ async def run_soak_async(
             telemetry_samples.append(sample)
         else:
             dropped_samples += 1
+
+        temperature = sample.get("gpu_temperature_c")
+        if temperature is not None:
+            measured = float(temperature)
+            observed_max_temperature_c = (
+                measured
+                if observed_max_temperature_c is None
+                else max(observed_max_temperature_c, measured)
+            )
+            result["thermal_limit"]["observed_max_gpu_temperature_c"] = (
+                observed_max_temperature_c
+            )
+            if (
+                config.max_gpu_temperature_c is not None
+                and measured >= config.max_gpu_temperature_c
+                and thermal_trigger_sample is None
+            ):
+                thermal_trigger_sample = dict(sample)
+                result["thermal_limit"].update(
+                    {
+                        "triggered": True,
+                        "trigger_sample": dict(thermal_trigger_sample),
+                    }
+                )
+                thermal_stop.set()
+                if terminal_status is None:
+                    terminal_status = "thermal_limit"
+                result["status"] = terminal_status
+                result["shutdown_complete"] = False
+                phase["name"] = "thermal_limit_triggered"
+                result["phase"] = phase["name"]
+                checkpoint()
         return sample
 
     async def telemetry_loop() -> None:
-        while True:
+        while not thermal_stop.is_set():
             await take_sample(phase["name"])
-            await sleeper(config.telemetry_interval_seconds)
+            if not thermal_stop.is_set():
+                await sleeper(config.telemetry_interval_seconds)
+
+    def admission_stop_reason() -> str | None:
+        return "thermal_limit" if thermal_stop.is_set() else None
 
     sampling = VLLMSampling(temperature=0.0, seed=config.seed, ignore_eos=True)
     execution_error: dict[str, str] | None = None
@@ -1304,49 +1453,107 @@ async def run_soak_async(
             runtime.create_session(f"soak-agent-{index}")
         await take_sample("engine_ready")
 
-        phase["name"] = "max_shape_warmup"
-        result["phase"] = phase["name"]
-        result["warmup"] = await _warm_max_shape(
-            runtime,
-            session_count=min(config.max_num_seqs, session_count),
-            profiles=profiles,
-            prompts=prompts,
-            sampling=sampling,
-            timeout_seconds=config.request_timeout_seconds,
-        )
-        baseline = await take_sample("post_warmup_baseline")
-        result["warmup_passed"] = all(row["passed"] for row in result["warmup"])
-        checkpoint()
+        if not thermal_stop.is_set():
+            phase["name"] = "max_shape_warmup"
+            result["phase"] = phase["name"]
+            result["warmup"] = await _warm_max_shape(
+                runtime,
+                session_count=min(config.max_num_seqs, session_count),
+                profiles=profiles,
+                prompts=prompts,
+                sampling=sampling,
+                timeout_seconds=config.request_timeout_seconds,
+            )
+            baseline = await take_sample("post_warmup_baseline")
+            expected_warmups = min(config.max_num_seqs, session_count, len(profiles))
+            result["warmup_passed"] = len(result["warmup"]) == expected_warmups and all(
+                row["passed"] for row in result["warmup"]
+            )
+            checkpoint()
 
-        monitor = asyncio.create_task(telemetry_loop())
-        phase["name"] = "solo_goldens"
-        result["phase"] = phase["name"]
-        golden_hashes, golden_records = await _solo_goldens(
-            runtime,
-            session_count=session_count,
-            profiles=profiles,
-            prompts=prompts,
-            sampling=sampling,
-            timeout_seconds=config.request_timeout_seconds,
-        )
-        result["solo_goldens"] = golden_records
-        result["solo_goldens_passed"] = all(row["passed"] for row in golden_records)
-        checkpoint()
+        golden_hashes: dict[str, str] = {}
+        if not thermal_stop.is_set():
+            monitor = asyncio.create_task(telemetry_loop(), name="soak-telemetry")
+            phase["name"] = "solo_goldens"
+            result["phase"] = phase["name"]
+            golden_hashes, golden_records = await _solo_goldens(
+                runtime,
+                session_count=session_count,
+                profiles=profiles,
+                prompts=prompts,
+                sampling=sampling,
+                timeout_seconds=config.request_timeout_seconds,
+                stop_reason=admission_stop_reason,
+            )
+            result["solo_goldens"] = golden_records
+            result["solo_goldens_passed"] = len(golden_records) == len(
+                profiles
+            ) and all(row["passed"] for row in golden_records)
+            checkpoint()
 
-        for agents in config.agent_counts:
+        for tier_index, agents in enumerate(config.agent_counts):
+            if thermal_stop.is_set():
+                break
+            if config.inter_tier_cooldown_seconds:
+                cooldown_phase = f"cooldown_before_tier_{agents}_agents"
+                phase["name"] = cooldown_phase
+                result["phase"] = cooldown_phase
+                cooldown_started = clock()
+                cooldown = {
+                    "phase": cooldown_phase,
+                    "after_phase": (
+                        "solo_goldens"
+                        if tier_index == 0
+                        else f"tier_{config.agent_counts[tier_index - 1]}_agents"
+                    ),
+                    "before_agents": agents,
+                    "configured_seconds": config.inter_tier_cooldown_seconds,
+                    "started_at_seconds": cooldown_started,
+                    "status": "running",
+                }
+                result["cooldowns"].append(cooldown)
+                result["in_progress"] = {
+                    "kind": "cooldown",
+                    **cooldown,
+                }
+                checkpoint()
+                cooldown_completed = await _cooldown_or_thermal_stop(
+                    config.inter_tier_cooldown_seconds,
+                    sleeper=sleeper,
+                    thermal_stop=thermal_stop,
+                )
+                cooldown.update(
+                    {
+                        "elapsed_seconds": max(0.0, clock() - cooldown_started),
+                        "status": (
+                            "completed" if cooldown_completed else "thermal_limit"
+                        ),
+                    }
+                )
+                result.pop("in_progress", None)
+                checkpoint()
+                if not cooldown_completed:
+                    break
+
             phase["name"] = f"tier_{agents}_agents"
             result["phase"] = phase["name"]
 
             def tier_checkpoint(
                 partial_rows: Sequence[Mapping[str, Any]],
                 elapsed: float,
+                end_reasons: Mapping[int, str],
                 tier_agents: int = agents,
             ) -> None:
                 result["in_progress"] = {
+                    "kind": "tier",
                     "agents": tier_agents,
                     "elapsed_seconds": elapsed,
                     "completed_request_count": len(partial_rows),
                     "requests": list(partial_rows),
+                    "end_reasons": {
+                        str(key): value for key, value in end_reasons.items()
+                    },
+                    "queue": _queue_state(runtime),
                 }
                 checkpoint()
 
@@ -1361,22 +1568,51 @@ async def run_soak_async(
                 clock=clock,
                 sleeper=sleeper,
                 checkpoint=tier_checkpoint,
+                stop_reason=admission_stop_reason,
             )
             result.pop("in_progress", None)
             result["tiers"].append(tier)
             checkpoint()
+            if thermal_stop.is_set():
+                break
+    except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+        terminal_status = "interrupted"
+        result["interruption"] = {
+            "type": type(exc).__name__,
+            "message": str(exc)[:1024],
+            "phase": phase["name"],
+            "timestamp_seconds": float(clock()),
+        }
+        result["status"] = terminal_status
+        result["phase"] = "closing_engine_after_interrupt"
+        result["shutdown_complete"] = False
+        if "in_progress" in result:
+            result["in_progress"]["terminal_reason"] = terminal_status
+        checkpoint()
     except Exception as exc:  # noqa: BLE001 - checkpoint the partial benchmark
+        terminal_status = "failed"
         execution_error = {
             "type": type(exc).__name__,
             "message": str(exc)[:1024],
         }
         result["execution_error"] = execution_error
+        result["status"] = terminal_status
+        result["phase"] = "closing_engine_after_failure"
+        result["shutdown_complete"] = False
+        checkpoint()
     finally:
         if monitor is not None:
             monitor.cancel()
             await asyncio.gather(monitor, return_exceptions=True)
         if runtime is not None:
             final_sample = await take_sample("final_before_engine_close")
+            try:
+                result["queue_at_shutdown"] = _queue_state(runtime)
+            except Exception as exc:  # noqa: BLE001 - retain shutdown evidence
+                result["queue_state_error"] = {
+                    "type": type(exc).__name__,
+                    "message": str(exc)[:1024],
+                }
             try:
                 await runtime.close()
             except Exception as exc:  # noqa: BLE001 - close failure must fail the run
@@ -1387,17 +1623,22 @@ async def run_soak_async(
                 result["close_error"] = close_error
                 if execution_error is None:
                     execution_error = close_error
+                if terminal_status is None:
+                    terminal_status = "failed"
+            else:
+                result["shutdown_complete"] = True
 
-    result["telemetry_errors"] = telemetry_errors
     result["memory"] = _memory_summary(
         baseline=baseline,
         final=final_sample,
         samples=telemetry_samples,
         dropped_samples=dropped_samples,
         config=config,
+        observed_max_temperature_c=observed_max_temperature_c,
     )
     result["gates"] = {
         "execution_completed": execution_error is None
+        and terminal_status is None
         and len(result["tiers"]) == len(config.agent_counts),
         "warmup": bool(result.get("warmup_passed")),
         "solo_goldens": bool(result.get("solo_goldens_passed")),
@@ -1408,9 +1649,20 @@ async def run_soak_async(
             for name, passed in result["memory"]["gates"].items()
         },
     }
-    result["acceptance_passed"] = all(result["gates"].values())
-    result["status"] = "complete" if result["acceptance_passed"] else "failed"
-    result["phase"] = "complete"
+    if config.max_gpu_temperature_c is not None:
+        result["gates"]["thermal_limit_not_reached"] = not thermal_stop.is_set()
+    result["acceptance_passed"] = terminal_status is None and all(
+        result["gates"].values()
+    )
+    if terminal_status in {"thermal_limit", "interrupted"}:
+        result["status"] = terminal_status
+        result["phase"] = terminal_status
+    elif result["acceptance_passed"]:
+        result["status"] = "complete"
+        result["phase"] = "complete"
+    else:
+        result["status"] = "failed"
+        result["phase"] = "failed" if execution_error is not None else "complete"
     result["completed_utc"] = datetime.now(timezone.utc).isoformat()
     checkpoint()
     return result
@@ -1441,6 +1693,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--request-timeout-seconds", type=float, default=180.0)
     parser.add_argument("--checkpoint-interval-seconds", type=float, default=30.0)
     parser.add_argument("--telemetry-interval-seconds", type=float, default=1.0)
+    parser.add_argument(
+        "--inter-tier-cooldown-seconds",
+        type=float,
+        default=0.0,
+        help="cooldown before every measured tier, including tier one",
+    )
+    parser.add_argument("--max-gpu-temperature-c", type=float)
     parser.add_argument("--max-request-records-per-tier", type=int, default=10_000)
     parser.add_argument("--max-telemetry-samples", type=int, default=2_048)
     parser.add_argument("--allow-missing-telemetry", action="store_true")
@@ -1472,6 +1731,8 @@ def config_from_args(args: argparse.Namespace) -> SoakConfig:
         request_timeout_seconds=args.request_timeout_seconds,
         checkpoint_interval_seconds=args.checkpoint_interval_seconds,
         telemetry_interval_seconds=args.telemetry_interval_seconds,
+        inter_tier_cooldown_seconds=args.inter_tier_cooldown_seconds,
+        max_gpu_temperature_c=args.max_gpu_temperature_c,
         max_request_records_per_tier=args.max_request_records_per_tier,
         max_telemetry_samples=args.max_telemetry_samples,
         require_telemetry=not args.allow_missing_telemetry,
