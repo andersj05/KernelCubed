@@ -56,8 +56,10 @@ class WebTests(unittest.TestCase):
         )
         styles = (WEB_ROOT / "styles.css").read_text(encoding="utf-8")
 
-        self.assertIn("--accent: #0078d4", styles)
+        self.assertIn("--accent: #107c41", styles)
         self.assertIn('"Segoe UI"', styles)
+        self.assertNotIn("window-controls", index)
+        self.assertIn("K</span><sup>3</sup>", index)
         for html in (index, methodology):
             self.assertIn('class="topbar"', html)
             self.assertIn('href="/methodology"', html)
