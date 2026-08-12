@@ -110,10 +110,10 @@ function updateMetrics(event) {
   const speed = Number(event.tokens_per_second || 0);
   const tokens = Number(event.output_tokens || 0);
   const seconds = Number(event.elapsed_seconds || 0);
-  elements.speed.textContent = speed ? speed.toFixed(1) : "—";
+  elements.speed.textContent = speed ? speed.toFixed(1) : "-";
   elements.speedFill.style.width = `${Math.min(100, speed * 1.5)}%`;
-  elements.tokens.textContent = tokens ? tokens.toLocaleString() : "—";
-  elements.time.textContent = seconds ? seconds.toFixed(2) : "—";
+  elements.tokens.textContent = tokens ? tokens.toLocaleString() : "-";
+  elements.time.textContent = seconds ? seconds.toFixed(2) : "-";
   if (event.type === "start" || event.type === "done") showPromptWork(event);
   if (event.type === "done") {
     elements.custom.textContent = Number(event.custom_decode_calls || 0).toLocaleString();
@@ -195,9 +195,9 @@ async function loadStatus() {
     const response = await fetch("/api/status", { cache: "no-store" });
     if (!response.ok) throw new Error(`Status failed (${response.status})`);
     const status = await response.json();
-    elements.backend.textContent = status.backend || "—";
-    elements.device.textContent = status.device || "—";
-    elements.context.textContent = status.max_context ? `${status.max_context.toLocaleString()} tokens` : "—";
+    elements.backend.textContent = status.backend || "-";
+    elements.device.textContent = status.device || "-";
+    elements.context.textContent = status.max_context ? `${status.max_context.toLocaleString()} tokens` : "-";
     elements.model.textContent = status.model.split(/[\\/]/).filter(Boolean).pop() || status.model;
     elements.statusDot.className = `status-dot ${status.state}`;
     updateRuntimeStatus(status);

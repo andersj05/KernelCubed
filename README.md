@@ -397,11 +397,11 @@ output tokens per second. The completed response also reports output tokens,
 elapsed time, custom decode calls, and SDPA fallback calls. Conversation state
 stays in memory until the UI is reset or the process stops.
 
-The UI includes a methodology page at
-`http://127.0.0.1:7860/methodology`. It explains the request path, defines the
-live metrics, suggests a short cache-reuse demonstration, and separates what
-the single-session UI shows from the repository's continuous-batching,
-agent-evaluation, and experimental compressed-memory tracks.
+The UI includes a technical methodology page at
+`http://127.0.0.1:7860/methodology`. It documents the kernel, full-model,
+serving, cache-reuse, agent, load, and thermal optimizations and experiments.
+The page reports the recorded results, artifact paths, measurement rules,
+failed acceptance gates, and the exact behavior of the single-session demo.
 
 Multi-turn requests retain their KV cache. Each new complete prompt is matched
 against the cached token stream, safely cropped to the longest common prefix,

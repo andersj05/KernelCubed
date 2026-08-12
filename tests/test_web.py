@@ -37,15 +37,19 @@ class WebTests(unittest.TestCase):
         for filename, _ in ASSETS.values():
             self.assertTrue((WEB_ROOT / filename).is_file(), filename)
 
-    def test_methodology_page_is_routed_and_documents_boundaries(self) -> None:
+    def test_methodology_page_is_routed_and_documents_experiments(self) -> None:
         from kernelcubed.web import WEB_ROOT
 
         self.assertIn("/methodology", ASSETS)
         self.assertIn("/methodology/", ASSETS)
         html = (WEB_ROOT / "methodology.html").read_text(encoding="utf-8")
-        self.assertIn("What we are testing", html)
-        self.assertIn("What this demo does", html)
-        self.assertIn('href="/"', html)
+        self.assertIn("Optimization work", html)
+        self.assertIn("Measurement procedure", html)
+        self.assertIn("Recorded experiments", html)
+        self.assertIn("Current conclusions", html)
+        self.assertNotIn("—", html)
+        for artifact in (WEB_ROOT.parent.parent / "results").glob("*.json"):
+            self.assertIn(artifact.name, html)
 
     def test_frontend_uses_shared_windows_ten_theme(self) -> None:
         from kernelcubed.web import WEB_ROOT
@@ -56,8 +60,10 @@ class WebTests(unittest.TestCase):
         )
         styles = (WEB_ROOT / "styles.css").read_text(encoding="utf-8")
 
-        self.assertIn("--accent: #0078d4", styles)
+        self.assertIn("--accent: #107c41", styles)
         self.assertIn('"Segoe UI"', styles)
+        self.assertNotIn("window-controls", index)
+        self.assertIn("K</span><sup>3</sup>", index)
         for html in (index, methodology):
             self.assertIn('class="topbar"', html)
             self.assertIn('href="/methodology"', html)
