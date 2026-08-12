@@ -37,6 +37,16 @@ class WebTests(unittest.TestCase):
         for filename, _ in ASSETS.values():
             self.assertTrue((WEB_ROOT / filename).is_file(), filename)
 
+    def test_methodology_page_is_routed_and_documents_boundaries(self) -> None:
+        from kernelcubed.web import WEB_ROOT
+
+        self.assertIn("/methodology", ASSETS)
+        self.assertIn("/methodology/", ASSETS)
+        html = (WEB_ROOT / "methodology.html").read_text(encoding="utf-8")
+        self.assertIn("What we are testing", html)
+        self.assertIn("What this demo does", html)
+        self.assertIn('href="/"', html)
+
     def test_frontend_handles_compiled_runtime_status(self) -> None:
         from kernelcubed.web import WEB_ROOT
 

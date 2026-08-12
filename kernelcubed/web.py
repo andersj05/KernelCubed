@@ -32,6 +32,8 @@ from .session import GenerationOutcome, InferenceSession
 WEB_ROOT = Path(__file__).with_name("web_assets")
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/methodology": ("methodology.html", "text/html; charset=utf-8"),
+    "/methodology/": ("methodology.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
 }
