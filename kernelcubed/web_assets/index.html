@@ -3,45 +3,41 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0b0f0e" />
+  <meta name="theme-color" content="#0078d4" />
   <meta name="description" content="A local, interactive showcase for the KernelCubed Qwen inference runtime." />
-  <title>KernelCubed — Local Inference Workbench</title>
+  <title>KernelCubed — Local Inference Demo</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="page-glow" aria-hidden="true"></div>
   <main class="app-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="KernelCubed home">
-        <span class="brand-mark" aria-hidden="true">K<sup>3</sup></span>
-        <span class="brand-copy"><strong>KernelCubed</strong><small>Inference workbench</small></span>
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>KernelCubed</span>
       </a>
       <nav class="site-nav" aria-label="Primary navigation">
         <a class="active" href="/" aria-current="page">Demo</a>
         <a href="/methodology">Methodology</a>
       </nav>
-      <div class="status-pill" aria-live="polite">
-        <span class="status-dot warming" id="status-dot" aria-hidden="true"></span>
-        <span id="status-label">Loading model</span>
+      <div class="topbar-end">
+        <div class="status-pill" aria-live="polite">
+          <span class="status-dot warming" id="status-dot" aria-hidden="true"></span>
+          <span id="status-label">Loading model</span>
+        </div>
+        <div class="window-controls" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
       </div>
     </header>
 
     <section class="workbench">
       <aside class="sidebar" aria-label="Runtime overview">
         <div class="intro">
-          <p class="eyebrow">Local model demo</p>
-          <h1>Inference you can see.</h1>
-          <p>Talk to Qwen on your own GPU and watch KernelCubed reuse context, stream tokens, and route attention in real time.</p>
-        </div>
-
-        <div class="capabilities" aria-label="Project capabilities">
-          <div class="capability"><span>01</span><div><strong>Persistent session</strong><small>Prefix-aware KV cache</small></div></div>
-          <div class="capability"><span>02</span><div><strong>Fast decode</strong><small>Compiled or eager runtime</small></div></div>
-          <div class="capability"><span>03</span><div><strong>Private by design</strong><small>Runs entirely on this machine</small></div></div>
+          <p class="eyebrow">Local model</p>
+          <h1>Qwen inference</h1>
+          <p>A single persistent session running on this machine.</p>
         </div>
 
         <section class="runtime-card" aria-labelledby="runtime-heading">
-          <div class="section-heading"><p class="eyebrow" id="runtime-heading">Runtime</p><span>Live</span></div>
+          <h2 id="runtime-heading">Session details</h2>
           <dl class="runtime-details">
             <div><dt>Model</dt><dd id="model-value">Detecting…</dd></div>
             <div><dt>Device</dt><dd id="device-value">Detecting…</dd></div>
@@ -50,18 +46,31 @@
             <div><dt>Context</dt><dd id="context-label">—</dd></div>
           </dl>
         </section>
+
+        <div class="sidebar-note">
+          <strong>What to watch</strong>
+          <p>Ask a follow-up and compare prompt reuse with the new prefill work.</p>
+          <a href="/methodology">How the demo works</a>
+        </div>
+
         <button class="reset-button" id="reset-button" type="button"><span aria-hidden="true">↻</span>New session</button>
       </aside>
 
       <section class="console" aria-label="Chat with the local model">
         <header class="console-header">
-          <div><div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-          <div><p class="eyebrow">Interactive session</p><h2>Qwen 3.5 <span>/ local</span></h2></div></div>
+          <div>
+            <p class="eyebrow">Interactive session</p>
+            <h2>Chat with Qwen</h2>
+          </div>
           <span class="generation-state" id="generation-state">Standby</span>
         </header>
 
         <section class="telemetry" aria-label="Latest generation metrics">
-          <div class="metric primary"><span class="metric-label">Throughput</span><strong><span id="speed-value">—</span><small>tok/s</small></strong><div class="meter"><span id="speed-fill"></span></div></div>
+          <div class="metric primary">
+            <span class="metric-label">Throughput</span>
+            <strong><span id="speed-value">—</span><small>tok/s</small></strong>
+            <div class="meter"><span id="speed-fill"></span></div>
+          </div>
           <div class="metric"><span class="metric-label">Output</span><strong><span id="token-value">—</span><small>tokens</small></strong></div>
           <div class="metric"><span class="metric-label">Elapsed</span><strong><span id="time-value">—</span><small>seconds</small></strong></div>
           <div class="metric"><span class="metric-label">Prompt reuse</span><strong><span id="reuse-value">—</span><small id="reuse-detail">cached</small></strong></div>
@@ -69,14 +78,14 @@
 
         <div class="messages" id="messages" aria-live="polite" aria-relevant="additions text">
           <div class="empty-state" id="empty-state">
-            <div class="empty-icon" aria-hidden="true"><span>K</span><i></i></div>
-            <p class="eyebrow">The model is starting</p>
-            <h3 id="empty-title">Preparing your local runtime…</h3>
+            <div class="empty-icon" aria-hidden="true">K</div>
+            <p class="eyebrow">Local inference</p>
+            <h3 id="empty-title">Preparing your model…</h3>
             <p id="empty-copy">Model weights and the optimized decode path are loading in the background.</p>
             <div class="suggestions" aria-label="Example prompts">
-              <button type="button"><span>Explore</span>Explain KernelCubed in plain English</button>
-              <button type="button"><span>Test</span>Write a Python function for an LRU cache</button>
-              <button type="button"><span>Reason</span>Compare local and hosted model inference</button>
+              <button type="button"><span>Explain</span>Explain KernelCubed in plain English</button>
+              <button type="button"><span>Build</span>Write a Python function for an LRU cache</button>
+              <button type="button"><span>Compare</span>Compare local and hosted model inference</button>
             </div>
           </div>
         </div>
@@ -85,11 +94,12 @@
         <div class="composer-wrap">
           <form class="composer" id="composer">
             <label class="sr-only" for="message-input">Message the local Qwen model</label>
-            <textarea id="message-input" rows="1" placeholder="Ask the local model anything…" autocomplete="off"></textarea>
-            <button class="send-button" id="send-button" type="submit" aria-label="Send message" disabled><span>Run</span><span aria-hidden="true">↑</span></button>
+            <textarea id="message-input" rows="1" placeholder="Message Qwen…" autocomplete="off"></textarea>
+            <button class="send-button" id="send-button" type="submit" aria-label="Send message" disabled><span>Send</span><span aria-hidden="true">→</span></button>
           </form>
-          <div class="composer-footer"><span>Enter to send · Shift + Enter for new line</span><span><i></i>Local-only session</span></div>
+          <div class="composer-footer"><span>Enter to send · Shift + Enter for a new line</span><span><i></i>Runs locally</span></div>
         </div>
+
         <dl class="trace-strip" aria-label="Latest attention trace">
           <div><dt>Prefill</dt><dd id="prefill-value">—</dd></div>
           <div><dt>Custom decode</dt><dd id="custom-value">—</dd></div>
