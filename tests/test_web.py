@@ -37,6 +37,31 @@ class WebTests(unittest.TestCase):
         for filename, _ in ASSETS.values():
             self.assertTrue((WEB_ROOT / filename).is_file(), filename)
 
+    def test_methodology_page_is_routed_and_documents_boundaries(self) -> None:
+        from kernelcubed.web import WEB_ROOT
+
+        self.assertIn("/methodology", ASSETS)
+        self.assertIn("/methodology/", ASSETS)
+        html = (WEB_ROOT / "methodology.html").read_text(encoding="utf-8")
+        self.assertIn("What we are testing", html)
+        self.assertIn("What this demo does", html)
+        self.assertIn('href="/"', html)
+
+    def test_frontend_uses_shared_windows_ten_theme(self) -> None:
+        from kernelcubed.web import WEB_ROOT
+
+        index = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        methodology = (WEB_ROOT / "methodology.html").read_text(
+            encoding="utf-8"
+        )
+        styles = (WEB_ROOT / "styles.css").read_text(encoding="utf-8")
+
+        self.assertIn("--accent: #0078d4", styles)
+        self.assertIn('"Segoe UI"', styles)
+        for html in (index, methodology):
+            self.assertIn('class="topbar"', html)
+            self.assertIn('href="/methodology"', html)
+
     def test_frontend_handles_compiled_runtime_status(self) -> None:
         from kernelcubed.web import WEB_ROOT
 

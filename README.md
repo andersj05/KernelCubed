@@ -397,12 +397,26 @@ output tokens per second. The completed response also reports output tokens,
 elapsed time, custom decode calls, and SDPA fallback calls. Conversation state
 stays in memory until the UI is reset or the process stops.
 
+The UI includes a methodology page at
+`http://127.0.0.1:7860/methodology`. It explains the request path, defines the
+live metrics, suggests a short cache-reuse demonstration, and separates what
+the single-session UI shows from the repository's continuous-batching,
+agent-evaluation, and experimental compressed-memory tracks.
+
 Multi-turn requests retain their KV cache. Each new complete prompt is matched
 against the cached token stream, safely cropped to the longest common prefix,
 and prefills only the changed suffix. The UI reports reused and newly prefetched
 prompt tokens. The token-level API intentionally leaves messages, tools, source
 provenance, and scheduling to an external orchestration layer; see
 [the session-native inference guide](docs/session-inference.md).
+
+For a quick demonstration:
+
+1. Wait for the status indicator to report that the runtime is ready.
+2. Open **Methodology** to explain the experiment and the meaning of each metric.
+3. Return to **Demo** and send a prompt that asks for a detailed explanation.
+4. Ask a focused follow-up and compare prompt reuse with the reduced prefill.
+5. Select **New session** to clear the cache and restore a cold baseline.
 
 All terminal-chat model controls work here too. For example, run a pure SDPA
 comparison without opening the browser automatically:

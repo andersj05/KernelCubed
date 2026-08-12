@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0078d4" />
+  <meta name="description" content="How the KernelCubed local inference demo works, what it measures, and what its results mean." />
+  <title>Methodology — KernelCubed</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="app-shell methodology-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="KernelCubed home">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>KernelCubed</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="/">Demo</a>
+        <a class="active" href="/methodology" aria-current="page">Methodology</a>
+      </nav>
+      <div class="topbar-end">
+        <div class="status-pill"><span class="status-dot ready" aria-hidden="true"></span><span>Research prototype</span></div>
+        <div class="window-controls" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
+      </div>
+    </header>
+
+    <article class="methodology-page">
+      <header class="methodology-hero">
+        <p class="eyebrow">Methodology</p>
+        <h1>What we are testing—and how</h1>
+        <p class="lede">KernelCubed is a local inference research project. This demo makes one persistent Qwen session observable so you can see where time and computation go across a conversation.</p>
+        <div class="methodology-facts" aria-label="Demo configuration">
+          <div><span>Target</span><strong>Configured Qwen checkpoint</strong></div>
+          <div><span>Runtime</span><strong>Transformers session</strong></div>
+          <div><span>Default path</span><strong>Exact SDPA + compile</strong></div>
+          <div><span>Scope</span><strong>One local conversation</strong></div>
+        </div>
+      </header>
+
+      <section class="methodology-section">
+        <div class="section-number">1</div>
+        <div>
+          <p class="eyebrow">Request flow</p>
+          <h2>One prompt, four observable stages</h2>
+          <ol class="methodology-flow">
+            <li><span>Prepare</span><p>The browser sends the new message. The server rebuilds the complete authoritative chat prompt using the checkpoint tokenizer.</p></li>
+            <li><span>Reuse</span><p>The session compares that prompt with the tokens already represented by its cache and retains the longest safe common prefix.</p></li>
+            <li><span>Generate</span><p>Only the changed suffix is prefetched. New tokens are decoded and streamed to the browser as they become available.</p></li>
+            <li><span>Measure</span><p>The final event records token counts, elapsed time, cache reuse, prefill work, and attention-path calls.</p></li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="methodology-section">
+        <div class="section-number">2</div>
+        <div>
+          <p class="eyebrow">Reading the demo</p>
+          <h2>What each number means</h2>
+          <div class="metric-definitions">
+            <div><strong>Throughput</strong><p>Generated output tokens divided by wall-clock generation time. It is a live local reading, not a universal model benchmark.</p></div>
+            <div><strong>Prompt reuse</strong><p>The share of the complete prompt already represented by reusable session state.</p></div>
+            <div><strong>Prefill</strong><p>Prompt tokens that still had to pass through the model for this turn after safe reuse.</p></div>
+            <div><strong>Decode calls</strong><p>How often the custom decode path or the exact SDPA fallback handled attention during the response.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="methodology-section">
+        <div class="section-number">3</div>
+        <div>
+          <p class="eyebrow">Suggested demonstration</p>
+          <h2>Try the cache, not just the chat</h2>
+          <div class="demo-protocol">
+            <div><span>First turn</span><p>Ask for an explanation with several details. This establishes conversation state and pays the full initial prefill cost.</p></div>
+            <div><span>Follow-up</span><p>Ask the model to refine one point. The complete prompt is longer, but most of its prefix should now be reusable.</p></div>
+            <div><span>Compare</span><p>Watch prompt reuse rise and prefill represent only the new turn. Use “New session” to return to a cold baseline.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="methodology-section">
+        <div class="section-number">4</div>
+        <div>
+          <p class="eyebrow">Evidence and boundaries</p>
+          <h2>What this demo does—and does not—prove</h2>
+          <div class="boundary-grid">
+            <div class="boundary-card">
+              <h3>It demonstrates</h3>
+              <ul>
+                <li>Local model loading and token streaming</li>
+                <li>Persistent, prefix-aware session state</li>
+                <li>Compiled execution with explicit eager fallback</li>
+                <li>Per-turn runtime and attention telemetry</li>
+              </ul>
+            </div>
+            <div class="boundary-card caution">
+              <h3>It does not establish</h3>
+              <ul>
+                <li>Production serving capacity or multi-user isolation</li>
+                <li>Autonomous-agent reliability or tool correctness</li>
+                <li>Bitwise reproducibility under every batch shape</li>
+                <li>Quality of the experimental compressed-memory path</li>
+              </ul>
+            </div>
+          </div>
+          <p class="methodology-note">Those claims are evaluated separately with saved benchmark artifacts, parity checks, agent traces, load tests, and thermal-safety runs. The vLLM continuous-batching track and the hybrid compressed-memory experiment are intentionally not presented as behavior of this single-session UI.</p>
+        </div>
+      </section>
+
+      <footer class="methodology-footer">
+        <div><p class="eyebrow">Try it yourself</p><h2>Run a prompt, then ask a follow-up.</h2></div>
+        <a class="methodology-cta" href="/">Open the live demo <span aria-hidden="true">→</span></a>
+      </footer>
+    </article>
+  </main>
+</body>
+</html>
