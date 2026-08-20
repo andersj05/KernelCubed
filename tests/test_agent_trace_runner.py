@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import kernelcubed.agent_trace_runner as runner
-from kernelcubed.agent_trace_runner import (
+import decodebench.agent_trace_runner as runner
+from decodebench.agent_trace_runner import (
     AppendOnlyEventWriter,
     TraceRunConfig,
     build_parser,
@@ -22,7 +22,7 @@ from kernelcubed.agent_trace_runner import (
     run_trace_generation_async,
     token_ids_sha256,
 )
-from kernelcubed.vllm_runtime import VLLMGenerationResult
+from decodebench.vllm_runtime import VLLMGenerationResult
 
 READ_TOOL = {
     "type": "function",

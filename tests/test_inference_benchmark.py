@@ -3,7 +3,7 @@ import unittest
 
 import torch
 
-from kernelcubed.inference_benchmark import (
+from decodebench.inference_benchmark import (
     build_parser,
     build_prompt_batch,
     parse_positive_ints,

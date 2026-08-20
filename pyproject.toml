@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "kernelcubed"
+name = "decodebench"
 version = "0.1.0"
 description = "Inference and attention prototypes for Qwen3-family models"
 readme = "README.md"
@@ -20,21 +20,21 @@ vllm = ["vllm==0.26.0"]
 dev = ["pytest>=8"]
 
 [project.scripts]
-kernelcubed-bench = "kernelcubed.benchmark:main"
-kernelcubed-hybrid-bench = "kernelcubed.hybrid_benchmark:main"
-kernelcubed-session-bench = "kernelcubed.session_benchmark:main"
-kernelcubed-distill-gates = "kernelcubed.gate_distillation:main"
-kernelcubed-swe = "kernelcubed.swebench:main"
-kernelcubed-agent-eval = "kernelcubed.agent_eval:main"
-kernelcubed-agent-traces = "kernelcubed.agent_trace_runner:main"
-kernelcubed-agent-soak = "kernelcubed.agent_soak_benchmark:main"
-kernelcubed-continuous-bench = "kernelcubed.continuous_benchmark:main"
+decodebench-bench = "decodebench.benchmark:main"
+decodebench-hybrid-bench = "decodebench.hybrid_benchmark:main"
+decodebench-session-bench = "decodebench.session_benchmark:main"
+decodebench-distill-gates = "decodebench.gate_distillation:main"
+decodebench-swe = "decodebench.swebench:main"
+decodebench-agent-eval = "decodebench.agent_eval:main"
+decodebench-agent-traces = "decodebench.agent_trace_runner:main"
+decodebench-agent-soak = "decodebench.agent_soak_benchmark:main"
+decodebench-continuous-bench = "decodebench.continuous_benchmark:main"
 
-kernelcubed-inference-bench = "kernelcubed.inference_benchmark:main"
-kernelcubed-chat = "kernelcubed.chat:main"
-kernelcubed-web = "kernelcubed.web:main"
+decodebench-inference-bench = "decodebench.inference_benchmark:main"
+decodebench-chat = "decodebench.chat:main"
+decodebench-web = "decodebench.web:main"
 [tool.setuptools.packages.find]
-include = ["kernelcubed*"]
+include = ["decodebench*"]
 
 [tool.setuptools.package-data]
-kernelcubed = ["csrc/*.cpp", "csrc/*.cu", "web_assets/*"]
+decodebench = ["csrc/*.cpp", "csrc/*.cu", "web_assets/*"]

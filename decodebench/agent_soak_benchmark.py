@@ -1389,8 +1389,8 @@ async def run_soak_async(
     root = Path(__file__).resolve().parents[1]
     source_paths = (
         Path(__file__).resolve(),
-        root / "kernelcubed" / "continuous_benchmark.py",
-        root / "kernelcubed" / "vllm_runtime.py",
+        root / "decodebench" / "continuous_benchmark.py",
+        root / "decodebench" / "vllm_runtime.py",
         workload_path,
     )
     source_hashes = {

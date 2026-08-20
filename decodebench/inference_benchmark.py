@@ -694,15 +694,15 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     root = Path(__file__).resolve().parents[1]
     source_paths = (
         Path(__file__).resolve(),
-        root / "kernelcubed" / "benchmark.py",
-        root / "kernelcubed" / "chat.py",
-        root / "kernelcubed" / "qwen35.py",
+        root / "decodebench" / "benchmark.py",
+        root / "decodebench" / "chat.py",
+        root / "decodebench" / "qwen35.py",
     )
     source_hashes = {
         str(path.relative_to(root)): sha256_file(path) for path in source_paths
     }
     result: dict[str, Any] = {
-        "benchmark_source_sha256": source_hashes["kernelcubed/inference_benchmark.py"],
+        "benchmark_source_sha256": source_hashes["decodebench/inference_benchmark.py"],
         "source_sha256": source_hashes,
         "schema_version": SCHEMA_VERSION,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),

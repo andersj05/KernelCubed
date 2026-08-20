@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import torch
 
-from kernelcubed.benchmark import ModelSpec
-from kernelcubed.chat import (
+from decodebench.benchmark import ModelSpec
+from decodebench.chat import (
     GenerationReport,
     InferenceRuntime,
     build_parser,
@@ -15,7 +15,7 @@ from kernelcubed.chat import (
     resolve_dtype,
     sampling_options,
 )
-from kernelcubed.transformers_backend import BACKEND_NAME, AttentionStats
+from decodebench.transformers_backend import BACKEND_NAME, AttentionStats
 
 
 class ChatTests(unittest.TestCase):

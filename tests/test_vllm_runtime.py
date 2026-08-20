@@ -5,7 +5,7 @@ import unittest
 from dataclasses import dataclass
 from typing import Any
 
-from kernelcubed.vllm_runtime import (
+from decodebench.vllm_runtime import (
     VLLMDependencies,
     VLLMRuntime,
     VLLMSampling,

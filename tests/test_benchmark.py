@@ -5,7 +5,7 @@ from pathlib import Path
 
 import torch
 
-from kernelcubed.benchmark import (
+from decodebench.benchmark import (
     Case,
     ModelSpec,
     SdpaBackend,

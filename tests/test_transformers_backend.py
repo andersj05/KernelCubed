@@ -4,10 +4,10 @@ from types import SimpleNamespace
 import torch
 import torch.nn.functional as F
 
-from kernelcubed.transformers_backend import (
+from decodebench.transformers_backend import (
     BACKEND_NAME,
     get_attention_stats,
-    kernelcubed_attention_forward,
+    decodebench_attention_forward,
     register_transformers_backend,
     reset_attention_stats,
 )
@@ -27,7 +27,7 @@ class TransformersBackendContractTests(unittest.TestCase):
         self.assertEqual(name, BACKEND_NAME)
         self.assertIs(
             ALL_ATTENTION_FUNCTIONS[name],
-            kernelcubed_attention_forward,
+            decodebench_attention_forward,
         )
 
 
@@ -61,7 +61,7 @@ class TransformersBackendCudaTests(unittest.TestCase):
             value,
             enable_gqa=True,
         ).transpose(1, 2)
-        actual, weights = kernelcubed_attention_forward(
+        actual, weights = decodebench_attention_forward(
             self.module,
             query,
             key,
@@ -85,7 +85,7 @@ class TransformersBackendCudaTests(unittest.TestCase):
             1, 8, 3, 128, device="cuda", dtype=torch.bfloat16
         )
         value = torch.randn_like(key)
-        actual, weights = kernelcubed_attention_forward(
+        actual, weights = decodebench_attention_forward(
             self.module,
             query,
             key,

@@ -31,7 +31,7 @@ from .hybrid_attention import (
 )
 
 
-HYBRID_RUNTIME_ATTRIBUTE = "_kernelcubed_hybrid_runtime"
+HYBRID_RUNTIME_ATTRIBUTE = "_decodebench_hybrid_runtime"
 MemoryBackend = TieredLinearMemory | CudaTieredLinearMemory
 
 
@@ -451,7 +451,7 @@ class HybridKVCacheLayer(CacheLayerMixin):
         return returned_key, returned_value
 
     def get_mask_sizes(self, query_length: int) -> tuple[int, int]:
-        # KernelCubed owns masking because sink + recent positions are discontiguous.
+        # DecodeBench owns masking because sink + recent positions are discontiguous.
         # This remains useful metadata for generation code that queries cache shape.
         if self.cumulative_length == 0:
             return query_length, 0

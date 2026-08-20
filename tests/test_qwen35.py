@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from kernelcubed.qwen35 import (
+from decodebench.qwen35 import (
     callable_implementation,
     configure_qwen35_fast_path,
     qwen35_dispatch_metadata,

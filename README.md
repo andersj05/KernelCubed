@@ -1,4 +1,4 @@
-# KernelCubed
+# DecodeBench
 
 Inference-engine prototypes and reproducible benchmarks for Qwen3-family
 models. The current serving target is Qwen3.5-0.8B; see the
@@ -41,9 +41,9 @@ Run the accepted Qwen3.5 token-level continuous-batching benchmark against the
 downloaded local checkpoint:
 
 ```bash
-cd /home/base/KernelCubed
+cd /home/base/DecodeBench
 PYTHONPATH=. /home/base/ai/qwen3-0.6b/.venv/bin/python \
-  -m kernelcubed.continuous_benchmark \
+  -m decodebench.continuous_benchmark \
   --model /home/base/ai/qwen3.5-0.8b \
   --prompt-tokens 512 --output-tokens 32 \
   --concurrencies 1,2,4 --warmups 1 --repeats 2 \
@@ -69,11 +69,11 @@ local tool-use smoke suite and trace-scoring contract.
 
 The current milestone deliberately has two independent tracks:
 
-- `kernelcubed-agent-traces` runs Qwen with natural stopping against the
+- `decodebench-agent-traces` runs Qwen with natural stopping against the
   expectation-free finance cases. It preserves exact prompts, outputs, token
   IDs, offline tool results, repairs, timings, and provenance in an append-only
   event log. This measures model and harness capability.
-- `kernelcubed-agent-soak` forces deterministic 256--512-token generations
+- `decodebench-agent-soak` forces deterministic 256--512-token generations
   from 1/2/4/8 logical agents. Eight agents queue over four active engine slots
   by default. This measures continuous scheduling, latency, fairness, cleanup,
   and GPU/host-memory behavior; its generated text is not a quality result.
@@ -81,13 +81,13 @@ The current milestone deliberately has two independent tracks:
 Reproduce the measured interfaces:
 
 ```bash
-kernelcubed-agent-traces \
+decodebench-agent-traces \
   --track raw \
   --model /home/base/ai/qwen3.5-0.8b \
   --output-dir artifacts/agent-finance-raw \
   --compiled
 
-kernelcubed-agent-soak \
+decodebench-agent-soak \
   --model /home/base/ai/qwen3.5-0.8b \
   --output artifacts/agent-finance-soak-smoke.json \
   --mode smoke --requests-per-agent 1 \
@@ -132,7 +132,7 @@ The repository defaults this historical per-layer harness to the adjacent
 Qwen3-0.6B checkpoint when it exists:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.benchmark --prefill-lengths 128,512,2048 --decode-lengths 128,2048,8192,32768 --output results/qwen3-0.6b.json
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.benchmark --prefill-lengths 128,512,2048 --decode-lengths 128,2048,8192,32768 --output results/qwen3-0.6b.json
 ```
 
 Useful options:
@@ -146,7 +146,7 @@ Useful options:
 --seed 0
 ```
 
-Run python -m kernelcubed.benchmark --help for the complete interface.
+Run python -m decodebench.benchmark --help for the complete interface.
 
 ## Dependencies
 
@@ -198,7 +198,7 @@ ranking.
 
 ## Custom CUDA decode-attention prototype
 
-`kernelcubed-cuda` is an inference-only C++/CUDA backend specialized for the
+`decodebench-cuda` is an inference-only C++/CUDA backend specialized for the
 unmodified Qwen3-0.6B decode geometry:
 
 - one query token, 16 query heads, 8 KV heads, and head dimension 128
@@ -225,9 +225,9 @@ The first use JIT-compiles the extension for Ada compute capability 8.9. Run
 the focused comparison with:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.benchmark \
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.benchmark \
   --phase decode \
-  --backends sdpa,flashinfer,kernelcubed-cuda \
+  --backends sdpa,flashinfer,decodebench-cuda \
   --decode-lengths 128,256,512,2048,8192,32768 \
   --warmup 20 --repeats 100
 ```
@@ -267,7 +267,7 @@ the PyTorch reference implementation.
 Run the isolated per-layer benchmark with:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.hybrid_benchmark \
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.hybrid_benchmark \
   --history-lengths 32768,8192,2048 \
   --window-tokens 2048 --warmup 100 --repeats 300 \
   --output results/hybrid-window-2048-rtx4070.json
@@ -308,7 +308,7 @@ Distill the per-layer/head local-memory and age-level gates from the unmodified
 full-attention teacher:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.gate_distillation \
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.gate_distillation \
   --model /home/base/ai/qwen3-0.6b/model \
   --text-file training-sample.txt \
   --window-tokens 128 --sink-tokens 4 \
@@ -326,13 +326,13 @@ chunked/speculative decode remain intentionally unsupported.
 
 The terminal runner keeps Qwen3-0.6B loaded between turns. Transformers SDPA
 handles multi-token prefill, then eligible single-token, batch-one decode calls
-use `kernelcubed-cuda` directly on zero-copy views of Transformers' KV cache.
+use `decodebench-cuda` directly on zero-copy views of Transformers' KV cache.
 
 Start an interactive session:
 
 ```bash
-cd /home/base/KernelCubed
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.chat
+cd /home/base/DecodeBench
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.chat
 ```
 
 The first custom-kernel use may JIT-compile the extension. Inside the chat:
@@ -344,7 +344,7 @@ The first custom-kernel use may JIT-compile the extension. Inside the chat:
 Run a one-shot smoke test:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.chat \
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.chat \
   --prompt "Reply with exactly one word: hello" \
   --max-new-tokens 4 \
   --temperature 0
@@ -358,13 +358,13 @@ runtime warmup; use later turns for steady-state measurements.
 Use the same terminal program with pure PyTorch SDPA for an end-to-end control:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.chat \
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.chat \
   --attention-backend sdpa
 ```
 
 Compile exact SDPA decode against a fixed-capacity static cache with:
 
-    /home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.chat \
+    /home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.chat \
       --attention-backend sdpa --compile
 
 Compilation is a one-time startup cost for the persistent process. If the
@@ -438,13 +438,13 @@ models cannot inflate results by copying its demonstration patch.
 Download the suite:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.swebench download
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.swebench download
 ```
 
 Run a quick three-task generation benchmark:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.swebench run \
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.swebench run \
   --limit 3 \
   --max-tokens 256 \
   --output-dir results/swebench-mini/qwen3-0.6b-smoke
@@ -471,7 +471,7 @@ and run:
 
 ```bash
 python -m pip install swebench
-python -m kernelcubed.swebench evaluate \
+python -m decodebench.swebench evaluate \
   --predictions results/swebench-mini/qwen3-0.6b-baseline/predictions.jsonl
 ```
 

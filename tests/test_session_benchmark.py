@@ -1,6 +1,6 @@
 import unittest
 
-from kernelcubed.session_benchmark import build_parser, repeat_to_length
+from decodebench.session_benchmark import build_parser, repeat_to_length
 
 
 class SessionBenchmarkTests(unittest.TestCase):

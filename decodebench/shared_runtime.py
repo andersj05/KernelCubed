@@ -81,7 +81,7 @@ class SharedModelRuntime:
         self._closed = False
         self._executor = ThreadPoolExecutor(
             max_workers=1,
-            thread_name_prefix="kernelcubed-gpu",
+            thread_name_prefix="decodebench-gpu",
         )
 
     @property

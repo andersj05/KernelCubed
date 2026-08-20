@@ -762,7 +762,7 @@ async def run_benchmark_async(
         runtime.create_session(session_id)
 
     root = Path(__file__).resolve().parents[1]
-    source_paths = (Path(__file__).resolve(), root / "kernelcubed" / "vllm_runtime.py")
+    source_paths = (Path(__file__).resolve(), root / "decodebench" / "vllm_runtime.py")
     source_hashes = {
         str(path.relative_to(root)): sha256_file(path)
         for path in source_paths
@@ -771,7 +771,7 @@ async def run_benchmark_async(
     result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "benchmark_source_sha256": source_hashes.get(
-            "kernelcubed/continuous_benchmark.py"
+            "decodebench/continuous_benchmark.py"
         ),
         "source_sha256": source_hashes,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),

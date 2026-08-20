@@ -1,4 +1,4 @@
-"""Transformers attention adapter for KernelCubed Qwen decode."""
+"""Transformers attention adapter for DecodeBench Qwen decode."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import torch
 from .decode_attention import decode_attention
 
 
-BACKEND_NAME = "kernelcubed-cuda"
+BACKEND_NAME = "decodebench-cuda"
 _custom_decode_calls = 0
 _sdpa_fallback_calls = 0
 
@@ -57,7 +57,7 @@ def _can_use_custom_decode(
     )
 
 
-def kernelcubed_attention_forward(
+def decodebench_attention_forward(
     module: torch.nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -67,7 +67,7 @@ def kernelcubed_attention_forward(
     scaling: float | None = None,
     **kwargs: Any,
 ) -> tuple[torch.Tensor, None]:
-    """Use KernelCubed for eligible decode and SDPA for prefill/fallback."""
+    """Use DecodeBench for eligible decode and SDPA for prefill/fallback."""
     global _custom_decode_calls, _sdpa_fallback_calls
 
     if not _can_use_custom_decode(
@@ -106,5 +106,5 @@ def register_transformers_backend() -> str:
     """Register the backend globally with the installed Transformers runtime."""
     from transformers.modeling_utils import AttentionInterface
 
-    AttentionInterface.register(BACKEND_NAME, kernelcubed_attention_forward)
+    AttentionInterface.register(BACKEND_NAME, decodebench_attention_forward)
     return BACKEND_NAME

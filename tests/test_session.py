@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import torch
 
-from kernelcubed.session import (
+from decodebench.session import (
     InferenceSession,
     cache_sequence_length,
     crop_cache,

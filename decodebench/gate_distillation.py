@@ -18,8 +18,8 @@ from .hybrid_attention import (
 )
 
 
-CAPTURE_BACKEND_NAME = "kernelcubed-gate-teacher"
-TRACE_COLLECTOR_ATTRIBUTE = "_kernelcubed_gate_trace_collector"
+CAPTURE_BACKEND_NAME = "decodebench-gate-teacher"
+TRACE_COLLECTOR_ATTRIBUTE = "_decodebench_gate_trace_collector"
 
 
 class MemoryAgeGates(torch.nn.Module):
@@ -547,7 +547,7 @@ def _parse_layers(value: str | None) -> tuple[int, ...] | None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Distill KernelCubed memory and age gates from Qwen attention",
+        description="Distill DecodeBench memory and age gates from Qwen attention",
     )
     parser.add_argument("--model", required=True)
     source = parser.add_mutually_exclusive_group(required=True)

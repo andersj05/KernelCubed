@@ -4,16 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#107c41" />
-  <meta name="description" content="Technical methodology and experiment record for the KernelCubed inference project." />
-  <title>Methodology - KernelCubed</title>
+  <meta name="description" content="Technical methodology and experiment record for the DecodeBench inference project." />
+  <title>Methodology - DecodeBench</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <main class="app-shell methodology-shell">
     <header class="topbar">
-      <a class="brand" href="/" aria-label="KernelCubed home">
+      <a class="brand" href="/" aria-label="DecodeBench home">
         <span class="brand-mark" aria-hidden="true"><span>K</span><sup>3</sup></span>
-        <span>KernelCubed</span>
+        <span>DecodeBench</span>
       </a>
       <nav class="site-nav" aria-label="Primary navigation">
         <a href="/">Demo</a>
@@ -27,9 +27,9 @@
     <article class="technical-doc">
       <header class="doc-header">
         <p class="doc-kicker">Technical methodology</p>
-        <h1>KernelCubed optimization and experiment record</h1>
+        <h1>DecodeBench optimization and experiment record</h1>
         <p class="doc-summary">
-          This page describes the inference paths implemented in KernelCubed, how they were measured,
+          This page describes the inference paths implemented in DecodeBench, how they were measured,
           and what the recorded experiments show. Results are machine-specific evidence from an
           RTX 4070 Laptop GPU. They are not general performance claims.
         </p>
@@ -56,7 +56,7 @@
       <section class="doc-section" id="scope">
         <h2>1. Scope and test targets</h2>
         <p>
-          KernelCubed contains two related tracks. The current serving work targets the text-only
+          DecodeBench contains two related tracks. The current serving work targets the text-only
           Qwen3.5-0.8B model. The older Qwen3-0.6B track is used for attention-kernel and
           compressed-memory research. The custom Qwen3-0.6B CUDA kernel cannot be used with
           Qwen3.5 because the head geometry is different.
@@ -411,7 +411,7 @@
 
       <footer class="doc-footer">
         <a href="/">Return to the live demo</a>
-        <span>KernelCubed local inference research</span>
+        <span>DecodeBench local inference research</span>
       </footer>
     </article>
   </main>

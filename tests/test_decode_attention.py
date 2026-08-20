@@ -3,7 +3,7 @@ import unittest
 import torch
 import torch.nn.functional as F
 
-from kernelcubed.decode_attention import (
+from decodebench.decode_attention import (
     clear_decode_workspaces,
     decode_attention,
     decode_attention_ring,

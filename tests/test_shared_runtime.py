@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import torch
 
-from kernelcubed.shared_runtime import SharedModelRuntime
+from decodebench.shared_runtime import SharedModelRuntime
 
 
 @dataclass

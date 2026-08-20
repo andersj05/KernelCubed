@@ -44,7 +44,7 @@ def load_hybrid_extension(verbose: bool = False) -> ModuleType:
     from torch.utils.cpp_extension import load
 
     return load(
-        name="kernelcubed_hybrid_memory_v7",
+        name="decodebench_hybrid_memory_v7",
         sources=[
             str(SOURCE_DIRECTORY / "hybrid_memory.cpp"),
             str(SOURCE_DIRECTORY / "hybrid_memory.cu"),
@@ -57,7 +57,7 @@ def load_hybrid_extension(verbose: bool = False) -> ModuleType:
 
 
 @torch.library.custom_op(
-    "kernelcubed::update_linear_memory_cuda",
+    "decodebench::update_linear_memory_cuda",
     mutates_args={"matrix", "normalizer"},
     device_types="cuda",
 )
@@ -86,7 +86,7 @@ def _update_linear_memory_cuda_fake(
 
 
 @torch.library.custom_op(
-    "kernelcubed::read_linear_memory_cuda",
+    "decodebench::read_linear_memory_cuda",
     mutates_args=(),
     device_types="cuda",
 )
@@ -115,7 +115,7 @@ def _read_linear_memory_cuda_fake(
 
 
 @torch.library.custom_op(
-    "kernelcubed::mix_linear_memory_cuda",
+    "decodebench::mix_linear_memory_cuda",
     mutates_args=(),
     device_types="cuda",
 )
@@ -150,7 +150,7 @@ def _mix_linear_memory_cuda_fake(
 
 
 @torch.library.custom_op(
-    "kernelcubed::mix_tiered_linear_memory_cuda",
+    "decodebench::mix_tiered_linear_memory_cuda",
     mutates_args={"partials"},
     device_types="cuda",
 )

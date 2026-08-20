@@ -70,14 +70,14 @@ violations, and hallucinated sources are hard failures.
 Run the scorer with immutable generation provenance:
 
 ```bash
-cd /home/base/KernelCubed
-PYTHONPATH=. python -m kernelcubed.agent_eval \
+cd /home/base/DecodeBench
+PYTHONPATH=. python -m decodebench.agent_eval \
   --traces results/agent-finance-mini/qwen35-0.8b-vllm-raw-greedy-seed0-dev69649ce/traces.jsonl \
   --events results/agent-finance-mini/qwen35-0.8b-vllm-raw-greedy-seed0-dev69649ce/events.jsonl \
   --require-event-log \
   --track raw \
   --model-id 'Qwen/Qwen3.5-0.8B@2fc06364715b967f1860aea9cf38778875588b17' \
-  --runtime-id 'vllm==0.26.0+kernelcubed@69649ce' \
+  --runtime-id 'vllm==0.26.0+decodebench@69649ce' \
   --generation-config-json \
     '{"temperature":0.0,"top_p":1.0,"top_k":0,"min_p":0.0,"seed":0,"repetition_penalty":1.0,"presence_penalty":0.0,"frequency_penalty":0.0,"stop_token_ids":[],"ignore_eos":false,"max_new_tokens":512,"enable_thinking":false}' \
   --output artifacts/qwen35-vllm-raw-evaluation-recheck.json

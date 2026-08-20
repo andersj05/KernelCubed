@@ -246,7 +246,7 @@ directly instead of treating a missing version-2 boolean as false.
 Quick smoke, one request per logical agent:
 
 ```bash
-kernelcubed-agent-soak \
+decodebench-agent-soak \
   --output artifacts/agent-finance-soak-smoke.json \
   --mode smoke \
   --requests-per-agent 1 \
@@ -258,7 +258,7 @@ kernelcubed-agent-soak \
 Reproduce the completed 45-second staged campaign:
 
 ```bash
-kernelcubed-agent-soak \
+decodebench-agent-soak \
   --output artifacts/agent-finance-soak-thermal-safe-45s.json \
   --mode soak \
   --duration-seconds 45 \

@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from kernelcubed.hybrid_attention import (
+from decodebench.hybrid_attention import (
     MIB,
     HybridLayerCache,
     LinearMemoryState,

@@ -2,14 +2,14 @@ import unittest
 
 import torch
 
-from kernelcubed.cuda_tiered_memory import CudaTieredLinearMemory
-from kernelcubed.hybrid_attention import (
+from decodebench.cuda_tiered_memory import CudaTieredLinearMemory
+from decodebench.hybrid_attention import (
     LinearMemoryState,
     TieredLinearMemory,
     linear_memory_read,
     read_tiered_linear_memory,
 )
-from kernelcubed.hybrid_cuda import (
+from decodebench.hybrid_cuda import (
     mix_linear_memory_cuda,
     mix_tiered_linear_memory_cuda,
     read_linear_memory_cuda,

@@ -1,4 +1,4 @@
-"""Small local web UI for the persistent KernelCubed chat runtime."""
+"""Small local web UI for the persistent DecodeBench chat runtime."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ ASSETS = {
 
 def build_parser() -> argparse.ArgumentParser:
     parser = build_chat_parser()
-    parser.description = "Run the local KernelCubed chat web UI."
+    parser.description = "Run the local DecodeBench chat web UI."
     parser.set_defaults(
         prompt=None,
         attention_backend="sdpa",
@@ -305,7 +305,7 @@ def read_message(handler: BaseHTTPRequestHandler) -> str:
 
 def make_handler(runtime: ChatRuntime) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        server_version = "KernelCubedUI/1.0"
+        server_version = "DecodeBenchUI/1.0"
 
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -399,14 +399,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     server = ThreadingHTTPServer((args.host, args.port), make_handler(runtime))
     url = f"http://{args.host}:{server.server_port}"
     threading.Thread(target=runtime.load, daemon=True).start()
-    print(f"KernelCubed UI: {url}")
+    print(f"DecodeBench UI: {url}")
     print("Loading the model in the background. Press Ctrl+C to stop.")
     if not args.no_open:
         threading.Timer(0.4, webbrowser.open, args=(url,)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping KernelCubed UI.")
+        print("\nStopping DecodeBench UI.")
     finally:
         server.server_close()
     return 0

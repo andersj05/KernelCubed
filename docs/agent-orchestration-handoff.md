@@ -3,7 +3,7 @@
 ## Status and scope
 
 This document is the integration contract for a future repository that owns
-financial-research agents, tools, and orchestration. KernelCubed remains a
+financial-research agents, tools, and orchestration. DecodeBench remains a
 prototype inference service and benchmark repository. It should provide one
 memory-bounded Qwen engine, deterministic request behavior, and evidence-rich
 artifacts; it should not become the business workflow engine.
@@ -47,7 +47,7 @@ release gates. Forced-length text is load evidence only, never finance evidence.
 ```mermaid
 flowchart TD
     O["Future orchestrator: transcripts, policies, tools, retries"]
-    A["KernelCubed VLLMRuntime: admission, FIFO, streaming, cancellation"]
+    A["DecodeBench VLLMRuntime: admission, FIFO, streaming, cancellation"]
     S["One shared vLLM AsyncLLM scheduler"]
     G["One Qwen3.5-0.8B weight copy on the RTX 4070"]
     O -->|"complete tokenized prompt for every turn"| A
@@ -145,7 +145,7 @@ Never automatically replay a side-effecting tool action.
 
 ## Ownership boundary
 
-KernelCubed owns:
+DecodeBench owns:
 
 - one engine lifecycle and its low-memory configuration;
 - logical-session admission and per-session FIFO;

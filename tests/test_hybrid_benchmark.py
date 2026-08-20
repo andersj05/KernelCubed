@@ -1,6 +1,6 @@
 import unittest
 
-from kernelcubed.hybrid_benchmark import build_parser
+from decodebench.hybrid_benchmark import build_parser
 
 
 class HybridBenchmarkTests(unittest.TestCase):

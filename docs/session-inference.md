@@ -14,13 +14,13 @@ cache, crops to their longest safe common prefix, and only prefills the suffix.
 
 This works with eager dynamic caches and the compiled fixed-capacity static
 cache. Transformers 5.14 exposes `StaticCache.crop()` without implementing
-`StaticLayer.crop()`; KernelCubed adapts that case by rewinding each layer's
+`StaticLayer.crop()`; DecodeBench adapts that case by rewinding each layer's
 fixed-address logical length so subsequent writes replace the abandoned tail.
 
 ## Programmatic contract
 
 ```python
-from kernelcubed.session import InferenceSession
+from decodebench.session import InferenceSession
 
 session = InferenceSession(
     model,
@@ -57,7 +57,7 @@ Keep these responsibilities above the inference layer:
 - audit logs that distinguish sourced facts, model inference, and calculations.
 
 That separation keeps the model runtime replaceable and fast while allowing a
-custom harness to enforce provenance and reproducibility. KernelCubed should
+custom harness to enforce provenance and reproducibility. DecodeBench should
 not execute a financial tool merely because generated text resembles a call.
 
 ## Benchmark
@@ -65,7 +65,7 @@ not execute a financial tool merely because generated text resembles a call.
 Compare a cached follow-up with an identical cold prompt:
 
 ```bash
-/home/base/ai/qwen3-0.6b/.venv/bin/python -m kernelcubed.session_benchmark \
+/home/base/ai/qwen3-0.6b/.venv/bin/python -m decodebench.session_benchmark \
   --prefix-tokens 1024 --suffix-tokens 64 --output-tokens 8 \
   --repeats 5 \
   --output results/session-prefix-reuse-rtx4070.json

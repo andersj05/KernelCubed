@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from kernelcubed.swebench import (
+from decodebench.swebench import (
     SelectionConfig,
     build_messages,
     extract_patch,

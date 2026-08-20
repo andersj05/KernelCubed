@@ -84,7 +84,7 @@ arbitrary inference-time gate is only an ablation.
 
 ## Gate distillation
 
-`kernelcubed-distill-gates` runs the unmodified full-softmax model as teacher
+`decodebench-distill-gates` runs the unmodified full-softmax model as teacher
 and captures each selected layer's post-RoPE Q/K/V. For target positions beyond
 the exact window it constructs the same sink, recent, and compressed partitions
 used by inference, then optimizes only three FP32 values per layer/query head:
@@ -99,7 +99,7 @@ are longer than the distillation samples. Checkpoints load directly as the
 `gates` argument to `enable_hybrid_attention`.
 
 ```bash
-kernelcubed-distill-gates \
+decodebench-distill-gates \
   --model /path/to/qwen/model \
   --text-file training-sample.txt \
   --window-tokens 2048 --sink-tokens 4 \

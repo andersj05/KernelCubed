@@ -1,7 +1,7 @@
 # Parallel tiered memory
 
 This note records the first production-oriented parallelization pass for
-KernelCubed's hybrid exact-window plus compressed-memory decode path.
+DecodeBench's hybrid exact-window plus compressed-memory decode path.
 
 ## Why this decomposition
 
@@ -20,7 +20,7 @@ work dimension, produce partial results, then perform a small final reduction.
 [Lean Attention](https://arxiv.org/abs/2405.10480) provides a related
 stream-K treatment of decode workloads with uneven sequence lengths.
 
-KernelCubed uses memory-bank parallelism:
+DecodeBench uses memory-bank parallelism:
 
 1. Stage one launches one block for every `(bank, query_head)` pair.
 2. Each block computes a gated FP32 numerator and denominator partial.

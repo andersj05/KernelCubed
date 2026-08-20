@@ -111,7 +111,7 @@ def load_decode_extension(verbose: bool = False) -> ModuleType:
     from torch.utils.cpp_extension import load
 
     return load(
-        name="kernelcubed_qwen_decode_v2",
+        name="decodebench_qwen_decode_v2",
         sources=[
             str(SOURCE_DIRECTORY / "decode_attention.cpp"),
             str(SOURCE_DIRECTORY / "decode_attention.cu"),
@@ -124,7 +124,7 @@ def load_decode_extension(verbose: bool = False) -> ModuleType:
 
 
 @torch.library.custom_op(
-    "kernelcubed::decode_attention_cuda",
+    "decodebench::decode_attention_cuda",
     mutates_args={"workspace"},
     device_types="cuda",
 )

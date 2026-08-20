@@ -241,7 +241,7 @@ async function loadStatus() {
       setGenerationState("Warming", true);
       setEmptyState(
         "Optimizing the decode path…",
-        "The model is loaded. KernelCubed is warming the compiled static-cache runtime.",
+        "The model is loaded. DecodeBench is warming the compiled static-cache runtime.",
       );
       setNotice("One-time runtime optimization is in progress.", "progress");
     } else {

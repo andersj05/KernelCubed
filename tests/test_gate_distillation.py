@@ -4,7 +4,7 @@ from pathlib import Path
 
 import torch
 
-from kernelcubed.gate_distillation import (
+from decodebench.gate_distillation import (
     CapturedAttentionTrace,
     MemoryAgeGates,
     build_gate_distillation_examples,

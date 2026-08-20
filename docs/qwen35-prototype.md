@@ -170,7 +170,7 @@ import asyncio
 
 from transformers import AutoTokenizer
 
-from kernelcubed.vllm_runtime import VLLMRuntime
+from decodebench.vllm_runtime import VLLMRuntime
 
 
 async def main() -> None:
@@ -222,9 +222,9 @@ token boundary at which requests can be interleaved.
 ### Reproduce the accepted vLLM profile
 
 ```bash
-cd /home/base/KernelCubed
+cd /home/base/DecodeBench
 PYTHONPATH=. /home/base/ai/qwen3-0.6b/.venv/bin/python \
-  -m kernelcubed.continuous_benchmark \
+  -m decodebench.continuous_benchmark \
   --model /home/base/ai/qwen3.5-0.8b \
   --prompt-tokens 512 --output-tokens 32 \
   --concurrencies 1,2,4 --warmups 1 --repeats 2 \
@@ -314,10 +314,10 @@ Accepted Transformers artifacts use schema 3 and benchmark source SHA-256
 Run the optimized matrix:
 
 ```bash
-cd /home/base/KernelCubed
+cd /home/base/DecodeBench
 env LD_LIBRARY_PATH=/home/base/ai/qwen35-kernel-build/link-lib \
   PYTHONPATH=. /home/base/ai/qwen3-0.6b/.venv/bin/python \
-  -m kernelcubed.inference_benchmark \
+  -m decodebench.inference_benchmark \
   --model /home/base/ai/qwen3.5-0.8b \
   --qwen35-fast-path auto \
   --batch-sizes 1,2,4 \
@@ -408,8 +408,8 @@ generation is not yet preemptible.
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from kernelcubed.qwen35 import configure_qwen35_fast_path
-from kernelcubed.shared_runtime import SharedModelRuntime
+from decodebench.qwen35 import configure_qwen35_fast_path
+from decodebench.shared_runtime import SharedModelRuntime
 
 model_path = "/home/base/ai/qwen3.5-0.8b"
 configure_qwen35_fast_path("auto")

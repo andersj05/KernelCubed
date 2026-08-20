@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kernelcubed.agent_eval import (
+from decodebench.agent_eval import (
     ToolCall,
     audit_event_log,
     evaluate_case,
@@ -1070,7 +1070,7 @@ def test_negative_repairs_track_mismatch_and_incomplete_expected_final_fail() ->
     with pytest.raises(ValueError, match="exactly"):
         with pytest.MonkeyPatch.context() as monkeypatch:
             monkeypatch.setattr(
-                "kernelcubed.agent_eval.read_jsonl", lambda path: incomplete_tasks
+                "decodebench.agent_eval.read_jsonl", lambda path: incomplete_tasks
             )
             load_suite(SUITE_DIR / "manifest.json")
 

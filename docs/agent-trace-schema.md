@@ -207,7 +207,7 @@ data, and retention/deletion policy per event stream.
 Quick raw protocol generation:
 
 ```bash
-kernelcubed-agent-traces \
+decodebench-agent-traces \
   --track raw \
   --output-dir artifacts/agent-finance-traces/raw-quick \
   --model /home/base/ai/qwen3.5-0.8b \
@@ -217,7 +217,7 @@ kernelcubed-agent-traces \
 Acceptance generation runs both immutable tracks independently:
 
 ```bash
-kernelcubed-agent-traces \
+decodebench-agent-traces \
   --track raw \
   --output-dir artifacts/agent-finance-traces/raw-acceptance \
   --model /home/base/ai/qwen3.5-0.8b \
@@ -230,7 +230,7 @@ kernelcubed-agent-traces \
   --request-timeout-seconds 120 \
   --compiled
 
-kernelcubed-agent-traces \
+decodebench-agent-traces \
   --track harness \
   --output-dir artifacts/agent-finance-traces/harness-acceptance \
   --model /home/base/ai/qwen3.5-0.8b \

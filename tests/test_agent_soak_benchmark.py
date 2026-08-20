@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from kernelcubed.agent_soak_benchmark import (
+from decodebench.agent_soak_benchmark import (
     DEFAULT_WORKLOAD_PATH,
     MIB,
     SoakConfig,
@@ -29,7 +29,7 @@ from kernelcubed.agent_soak_benchmark import (
     run_soak_async,
     validate_config,
 )
-from kernelcubed.vllm_runtime import (
+from decodebench.vllm_runtime import (
     VLLMGenerationResult,
     VLLMSampling,
     VLLMSessionStatus,
@@ -562,7 +562,7 @@ class AgentSoakHelperTests(unittest.TestCase):
         with (
             patch.dict("sys.modules", {"psutil": fake_psutil}),
             patch(
-                "kernelcubed.agent_soak_benchmark.subprocess.run",
+                "decodebench.agent_soak_benchmark.subprocess.run",
                 return_value=query,
             ) as run,
         ):
@@ -594,7 +594,7 @@ class AgentSoakHelperTests(unittest.TestCase):
         with (
             patch.dict("sys.modules", {"psutil": fake_psutil}),
             patch(
-                "kernelcubed.agent_soak_benchmark.subprocess.run",
+                "decodebench.agent_soak_benchmark.subprocess.run",
                 return_value=query,
             ),
         ):
@@ -621,7 +621,7 @@ class AgentSoakHelperTests(unittest.TestCase):
         with (
             patch.dict("sys.modules", {"torch": fake_torch}),
             patch(
-                "kernelcubed.agent_soak_benchmark.subprocess.run",
+                "decodebench.agent_soak_benchmark.subprocess.run",
                 return_value=query,
             ) as run,
         ):
@@ -679,7 +679,7 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             "nvidia_smi_total_memory_bytes": 8_000 * MIB,
         }
         patcher = patch(
-            "kernelcubed.agent_soak_benchmark._gpu_metadata",
+            "decodebench.agent_soak_benchmark._gpu_metadata",
             return_value=self.gpu_metadata,
         )
         patcher.start()
@@ -688,7 +688,7 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_system_telemetry_runs_off_the_event_loop(self) -> None:
         telemetry = SystemTelemetry()
         with patch(
-            "kernelcubed.agent_soak_benchmark.asyncio.to_thread",
+            "decodebench.agent_soak_benchmark.asyncio.to_thread",
             return_value={"provider": "threaded"},
         ) as to_thread:
             sample = await _telemetry_sample(
@@ -774,7 +774,7 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(artifact["gpu"], self.gpu_metadata)
             self.assertIn(
-                "kernelcubed/continuous_benchmark.py",
+                "decodebench/continuous_benchmark.py",
                 artifact["source_sha256"],
             )
             self.assertGreater(artifact["checkpoint_count"], 5)
@@ -1025,7 +1025,7 @@ class AgentSoakAsyncTests(unittest.IsolatedAsyncioTestCase):
 
         fake_loop = FakeSignalLoop()
         with patch(
-            "kernelcubed.agent_soak_benchmark.asyncio.get_running_loop",
+            "decodebench.agent_soak_benchmark.asyncio.get_running_loop",
             return_value=fake_loop,
         ):
             task = asyncio.create_task(_run_cli_async(SoakConfig(), runner=runner))

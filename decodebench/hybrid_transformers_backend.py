@@ -17,7 +17,7 @@ from .transformers_hybrid_cache import (
 )
 
 
-HYBRID_BACKEND_NAME = "kernelcubed-hybrid"
+HYBRID_BACKEND_NAME = "decodebench-hybrid"
 _prefill_calls = 0
 _exact_decode_calls = 0
 _memory_decode_calls = 0
@@ -290,7 +290,7 @@ def hybrid_attention_forward(
 
 
 def register_hybrid_transformers_backend() -> str:
-    """Register without a standard mask adapter; KernelCubed owns positions."""
+    """Register without a standard mask adapter; DecodeBench owns positions."""
     from transformers.modeling_utils import AttentionInterface
 
     AttentionInterface.register(HYBRID_BACKEND_NAME, hybrid_attention_forward)

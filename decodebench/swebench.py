@@ -56,7 +56,7 @@ def request_json(
 ) -> dict[str, Any]:
     if params:
         url = f"{url}?{urlencode(params)}"
-    request = Request(url, headers={"User-Agent": "KernelCubed/0.1"})
+    request = Request(url, headers={"User-Agent": "DecodeBench/0.1"})
     last_error: Exception | None = None
     for attempt in range(retries):
         try:
@@ -727,7 +727,7 @@ def add_run_parser(subparsers: Any) -> None:
     parser = subparsers.add_parser("run", help="generate patches and throughput metrics")
     parser.add_argument("--tasks", type=Path, default=DEFAULT_TASKS)
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
-    parser.add_argument("--model-name", default="qwen3-0.6b-kernelcubed")
+    parser.add_argument("--model-name", default="qwen3-0.6b-decodebench")
     parser.add_argument(
         "--output-dir",
         type=Path,
@@ -752,7 +752,7 @@ def add_evaluate_parser(subparsers: Any) -> None:
     )
     parser.add_argument("--tasks", type=Path, default=DEFAULT_TASKS)
     parser.add_argument("--predictions", type=Path, required=True)
-    parser.add_argument("--run-id", default="kernelcubed-qwen3-0.6b")
+    parser.add_argument("--run-id", default="decodebench-qwen3-0.6b")
     parser.add_argument("--max-workers", type=int, default=1)
     parser.add_argument(
         "--cache-level",

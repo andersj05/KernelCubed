@@ -9,4 +9,4 @@ if [[ ! -x "$python_bin" ]]; then
 fi
 
 cd "$repo_dir"
-exec "$python_bin" -m kernelcubed.web "$@"
+exec "$python_bin" -m decodebench.web "$@"

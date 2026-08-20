@@ -255,8 +255,8 @@ class FlashInferBackend:
         ).unsqueeze(0)
 
 
-class KernelCubedCudaBackend:
-    name = "kernelcubed-cuda"
+class DecodeBenchCudaBackend:
+    name = "decodebench-cuda"
 
     def __init__(self) -> None:
         self._function: Callable[..., torch.Tensor] | None = None
@@ -271,7 +271,7 @@ class KernelCubedCudaBackend:
 
     def availability(self) -> tuple[bool, str | None]:
         if self._function is None:
-            return False, self._error or "KernelCubed CUDA extension is unavailable"
+            return False, self._error or "DecodeBench CUDA extension is unavailable"
         return True, None
 
     def run(
@@ -282,7 +282,7 @@ class KernelCubedCudaBackend:
         phase: str,
     ) -> torch.Tensor:
         if phase != "decode":
-            raise ValueError("kernelcubed-cuda currently supports decode only")
+            raise ValueError("decodebench-cuda currently supports decode only")
         assert self._function is not None
         return self._function(q, k, v)
 
@@ -291,7 +291,7 @@ BACKEND_FACTORIES: dict[str, Callable[[], Backend]] = {
     "sdpa": SdpaBackend,
     "flash-attn": FlashAttentionBackend,
     "flashinfer": FlashInferBackend,
-    "kernelcubed-cuda": KernelCubedCudaBackend,
+    "decodebench-cuda": DecodeBenchCudaBackend,
 }
 
 

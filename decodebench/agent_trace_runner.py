@@ -1012,8 +1012,8 @@ async def run_trace_generation_async(
 
     source_paths = (
         Path(__file__).resolve(),
-        root / "kernelcubed" / "agent_eval.py",
-        root / "kernelcubed" / "vllm_runtime.py",
+        root / "decodebench" / "agent_eval.py",
+        root / "decodebench" / "vllm_runtime.py",
     )
     run = {
         "schema_version": SCHEMA_VERSION,

@@ -3,8 +3,8 @@ import unittest
 import torch
 import torch.nn.functional as F
 
-from kernelcubed.cuda_tiered_memory import CudaTieredLinearMemory
-from kernelcubed.hybrid_attention import (
+from decodebench.cuda_tiered_memory import CudaTieredLinearMemory
+from decodebench.hybrid_attention import (
     LinearMemoryState,
     ModelGeometry,
     WindowPolicy,
@@ -12,12 +12,12 @@ from kernelcubed.hybrid_attention import (
     read_tiered_linear_memory,
     tiered_bank_capacity,
 )
-from kernelcubed.hybrid_transformers_backend import (
+from decodebench.hybrid_transformers_backend import (
     get_hybrid_backend_stats,
     hybrid_attention_forward,
     reset_hybrid_backend_stats,
 )
-from kernelcubed.transformers_hybrid_cache import (
+from decodebench.transformers_hybrid_cache import (
     HYBRID_RUNTIME_ATTRIBUTE,
     HybridDynamicCache,
     HybridKVCacheLayer,

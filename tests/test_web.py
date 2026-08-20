@@ -4,14 +4,14 @@ import json
 import unittest
 from unittest.mock import patch
 
-from kernelcubed.web import (
+from decodebench.web import (
     ASSETS,
     ChatRuntime,
     build_parser,
     encode_event,
     make_handler,
 )
-from kernelcubed.session import InferenceSession
+from decodebench.session import InferenceSession
 
 
 class WebTests(unittest.TestCase):
@@ -32,13 +32,13 @@ class WebTests(unittest.TestCase):
         )
 
     def test_all_declared_assets_exist(self) -> None:
-        from kernelcubed.web import WEB_ROOT
+        from decodebench.web import WEB_ROOT
 
         for filename, _ in ASSETS.values():
             self.assertTrue((WEB_ROOT / filename).is_file(), filename)
 
     def test_methodology_page_is_routed_and_documents_experiments(self) -> None:
-        from kernelcubed.web import WEB_ROOT
+        from decodebench.web import WEB_ROOT
 
         self.assertIn("/methodology", ASSETS)
         self.assertIn("/methodology/", ASSETS)
@@ -52,7 +52,7 @@ class WebTests(unittest.TestCase):
             self.assertIn(artifact.name, html)
 
     def test_frontend_uses_shared_windows_ten_theme(self) -> None:
-        from kernelcubed.web import WEB_ROOT
+        from decodebench.web import WEB_ROOT
 
         index = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
         methodology = (WEB_ROOT / "methodology.html").read_text(
@@ -69,7 +69,7 @@ class WebTests(unittest.TestCase):
             self.assertIn('href="/methodology"', html)
 
     def test_frontend_handles_compiled_runtime_status(self) -> None:
-        from kernelcubed.web import WEB_ROOT
+        from decodebench.web import WEB_ROOT
 
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
         javascript = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
@@ -108,7 +108,7 @@ class WebTests(unittest.TestCase):
         runtime = ChatRuntime(args)
 
         with patch(
-            "kernelcubed.web.load_model_and_tokenizer",
+            "decodebench.web.load_model_and_tokenizer",
             return_value=(model, tokenizer),
         ):
             runtime.load()

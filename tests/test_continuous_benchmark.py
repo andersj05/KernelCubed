@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import patch
 
-from kernelcubed.continuous_benchmark import (
+from decodebench.continuous_benchmark import (
     BenchmarkConfig,
     _gpu_metadata,
     build_parser,
@@ -21,7 +21,7 @@ from kernelcubed.continuous_benchmark import (
     validate_config,
     verify_repeat_consistency,
 )
-from kernelcubed.vllm_runtime import (
+from decodebench.vllm_runtime import (
     VLLMGenerationResult,
     VLLMStreamChunk,
 )
@@ -208,7 +208,7 @@ class ContinuousBenchmarkHelperTests(unittest.TestCase):
         with (
             patch.dict("sys.modules", {"torch": SimpleNamespace(cuda=fake_cuda)}),
             patch(
-                "kernelcubed.continuous_benchmark.subprocess.run", return_value=query
+                "decodebench.continuous_benchmark.subprocess.run", return_value=query
             ),
         ):
             metadata = _gpu_metadata()
@@ -318,7 +318,7 @@ class ContinuousBenchmarkAsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(artifact["schema_version"], 1)
             self.assertTrue(artifact["acceptance_passed"])
             self.assertIn(
-                "kernelcubed/continuous_benchmark.py", artifact["source_sha256"]
+                "decodebench/continuous_benchmark.py", artifact["source_sha256"]
             )
 
     async def test_concurrent_token_mismatch_fails_parity_gate(self) -> None:
